@@ -1,0 +1,37 @@
+// Global Session Factory settings, shared by every session for this user.
+// Stored under $COPILOT_HOME/extensions/session-factory/artifacts/ so the
+// choice follows the user rather than one session or repository.
+
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+export const DEFAULT_SETTINGS = Object.freeze({ autoMissionFlow: true });
+
+export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(homedir(), ".copilot")) {
+    return join(copilotHome, "extensions", "session-factory", "artifacts", "settings.json");
+}
+
+export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
+    const out = { ...base };
+    if (raw && typeof raw.autoMissionFlow === "boolean") out.autoMissionFlow = raw.autoMissionFlow;
+    return out;
+}
+
+export async function loadSettings(file = settingsFilePath()) {
+    try {
+        return normalizeSettings(JSON.parse(await readFile(file, "utf-8")));
+    } catch (err) {
+        if (err?.code === "ENOENT" || err instanceof SyntaxError) return { ...DEFAULT_SETTINGS };
+        throw err;
+    }
+}
+
+export async function saveSettings(patch, file = settingsFilePath()) {
+    const next = normalizeSettings(patch, await loadSettings(file));
+    await mkdir(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(next, null, 2), "utf-8");
+    await rename(tmp, file);
+    return next;
+}

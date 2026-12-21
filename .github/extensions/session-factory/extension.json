@@ -4,7 +4,7 @@
     {
       "id": "session-factory",
       "displayName": "Mission Flow",
-      "description": "Read-only view of this session's mission flow: mission, ordered steps, active step, blocker, progress and a short activity trail.",
+      "description": "This session's mission flow: mission, ordered steps, active step, blocker, progress and a short activity trail, with a settings toggle for automatic mission flow.",
       "actions": [
         {
           "name": "get_mission_flow",

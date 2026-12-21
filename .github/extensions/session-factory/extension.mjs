@@ -1,10 +1,15 @@
 // Extension: session-factory
-// Per-session persistent mission flow (linear checklist) with a read-only progress canvas.
+// Per-session persistent mission flow (linear checklist) with a progress canvas.
 //
 // Scaffolded with `extensions_manage scaffold kind=canvas`. extension.json
 // declares the canvas and its actions; this entry point registers the canvas
 // from that declaration (so the two cannot drift) and adds the mission-flow
 // tools, hooks and event observers.
+//
+// Automatic mission flow (global setting, on by default, toggled from the
+// canvas settings button) opens the canvas in every session, drafts a mission
+// from the session's prompts when no file exists, and asks the agent through
+// per-prompt context to build and maintain the plan within its turn.
 //
 // extension.json intentionally omits `"initialization": "module"`: hooks and
 // background event observers must not depend on request-driven activation, so
@@ -12,17 +17,21 @@
 //
 // Module layout:
 //   store.mjs        pure state transitions + JSON persistence (unit tested)
-//   canvas-page.mjs  read-only HTML page rendered by the canvas
-//   test/            node:test suite for store.mjs
+//   settings.mjs     global user settings (automatic mission flow)
+//   canvas-page.mjs  HTML page rendered by the canvas
+//   test/            node:test suite
 
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { joinSession, createCanvas } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
 import {
     MissionFlowError,
     contextReminder,
+    createDraft,
     loadState,
     missionFilePath,
+    needsPlan,
     recordPrompt,
     recordTurnEnd,
     saveState,
@@ -31,7 +40,11 @@ import {
     summarize,
     updateStep,
 } from "./store.mjs";
+import { loadSettings, saveSettings } from "./settings.mjs";
 import { renderPage } from "./canvas-page.mjs";
+
+const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
+const NUDGE_PREFIX = "[Session Factory]";
 
 let session; // assigned once joinSession resolves
 const servers = new Map(); // canvas instanceId -> { server, url }
@@ -161,13 +174,90 @@ const tools = [
     },
 ];
 
-// Activity tracking only writes when a mission already exists, so sessions
-// that never use the mission flow get no state file.
+// User prompts already in this session, oldest first. Excludes hidden skill
+// injections, inter-agent prompts, autopilot continuations and our own nudges.
+async function historyPrompts(s) {
+    try {
+        const events = await s.getEvents();
+        return events
+            .filter((e) => e.type === "user.message" && !e.agentId)
+            .filter((e) => (!e.data?.source || e.data.source === "user") && !e.data?.isAutopilotContinuation)
+            .map((e) => String(e.data?.content ?? ""))
+            .filter((text) => text.trim() && !text.startsWith(NUDGE_PREFIX));
+    } catch (err) {
+        await s.log(`session-factory: could not read session history: ${err.message}`, { level: "warning" });
+        return [];
+    }
+}
+
+// In automatic mode, a session without a mission-flow file gets a draft built
+// from its existing prompts (plus the prompt being submitted, when given).
+async function ensureDraft(s, currentPrompt) {
+    const ws = workspaceOrNull(s);
+    if (!ws) return null;
+    return withState(ws, async (cur) => {
+        if (cur?.mission) return currentPrompt ? recordPrompt(cur, currentPrompt) : cur;
+        const prompts = await historyPrompts(s);
+        if (currentPrompt) {
+            if (prompts.at(-1)?.trim() === currentPrompt.trim()) prompts.pop();
+            prompts.push(currentPrompt);
+        }
+        const draft = createDraft(prompts);
+        if (draft && currentPrompt) draft.turn = { ...draft.turn, state: "running", planChangedThisTurn: false };
+        return draft ?? cur;
+    });
+}
+
+// Activity tracking writes without automatic mode only when a mission already
+// exists, so sessions that never use the mission flow get no state file.
 async function trackPrompt(prompt) {
     const ws = workspaceOrNull(session);
-    if (!ws) return undefined;
-    const next = await withState(ws, (cur) => (cur?.mission ? recordPrompt(cur, prompt) : cur));
-    return contextReminder(next);
+    if (!ws || String(prompt ?? "").startsWith(NUDGE_PREFIX)) return undefined;
+    const { autoMissionFlow: auto } = await loadSettings();
+    const next = auto
+        ? await ensureDraft(session, prompt)
+        : await withState(ws, (cur) => (cur?.mission ? recordPrompt(cur, prompt) : cur));
+    return contextReminder(next, { auto });
+}
+
+// Automatic mode only: if a turn ends while the plan is still a draft, ask the
+// agent once per session to build the steps. The runtime caps repeated blocks
+// and `stopHookActive` prevents chaining.
+async function nudgeIfNoPlan(input) {
+    const ws = workspaceOrNull(session);
+    if (!ws || input?.stopHookActive) return undefined;
+    const { autoMissionFlow } = await loadSettings();
+    if (!autoMissionFlow) return undefined;
+    let nudge = false;
+    await withState(ws, (cur) => {
+        if (!cur?.mission || !needsPlan(cur) || cur.planNudged) return cur;
+        nudge = true;
+        return { ...cur, planNudged: true };
+    });
+    if (!nudge) return undefined;
+    return {
+        decision: "block",
+        reason: `${NUDGE_PREFIX} Automatic mission flow: this session has no plan steps yet. Call mission_flow_set_plan now with a one-sentence mission and 3–7 ordered steps derived from the conversation, mark the current step active (and verified steps done with evidence), then stop. Do not repeat your previous answer.`,
+    };
+}
+
+async function autoOpenCanvas(s) {
+    try {
+        const { openCanvases } = await s.rpc.canvas.listOpen();
+        if (openCanvases.some((c) => c.canvasId === declaration.id)) return;
+        await s.rpc.canvas.open({ canvasId: declaration.id, instanceId: CANVAS_INSTANCE_ID });
+    } catch (err) {
+        await s.log(`session-factory: could not open the Mission Flow canvas: ${err.message}`, { level: "warning" });
+    }
+}
+
+async function startAutomatic(s) {
+    const { autoMissionFlow } = await loadSettings();
+    if (!autoMissionFlow) return;
+    await ensureDraft(s).catch((err) =>
+        s.log(`session-factory: could not create the mission draft: ${err.message}`, { level: "warning" }),
+    );
+    await autoOpenCanvas(s);
 }
 
 let pendingOutcome = null;
@@ -179,22 +269,72 @@ function trackTurnEnd(outcome, detail) {
     ).catch((err) => session?.log(`session-factory: failed to record turn end: ${err.message}`, { level: "warning" }));
 }
 
-async function startServer(getWorkspace) {
+function readJsonBody(req, limit = 4096) {
+    return new Promise((resolve, reject) => {
+        let body = "";
+        req.on("data", (chunk) => {
+            body += chunk;
+            if (body.length > limit) {
+                reject(new Error("Request body too large"));
+                req.destroy();
+            }
+        });
+        req.on("end", () => {
+            try {
+                resolve(body ? JSON.parse(body) : {});
+            } catch (err) {
+                reject(err);
+            }
+        });
+        req.on("error", reject);
+    });
+}
+
+async function startServer(getSession) {
+    // Writes need this per-server token, which only the served page knows.
+    const token = randomBytes(16).toString("hex");
     const server = createServer(async (req, res) => {
+        const sendJson = (status, value) => {
+            res.statusCode = status;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(JSON.stringify(value));
+        };
         try {
+            const live = getSession();
+            const ws = workspaceOrNull(live);
             if (req.url?.startsWith("/state")) {
-                const ws = getWorkspace();
                 const state = ws ? await loadState(missionFilePath(ws)) : null;
-                res.setHeader("Content-Type", "application/json; charset=utf-8");
-                res.setHeader("Cache-Control", "no-store");
-                res.end(JSON.stringify(summarize(state)));
+                sendJson(200, { ...summarize(state), settings: await loadSettings() });
+                return;
+            }
+            if (req.url?.startsWith("/settings")) {
+                if (req.method !== "POST") {
+                    sendJson(200, await loadSettings());
+                    return;
+                }
+                if (req.headers["x-session-factory-token"] !== token) {
+                    sendJson(403, { error: "forbidden" });
+                    return;
+                }
+                const body = await readJsonBody(req);
+                if (typeof body.autoMissionFlow !== "boolean") {
+                    sendJson(400, { error: "autoMissionFlow must be a boolean" });
+                    return;
+                }
+                const next = await saveSettings({ autoMissionFlow: body.autoMissionFlow });
+                if (next.autoMissionFlow && live) {
+                    ensureDraft(live).catch((err) =>
+                        live.log(`session-factory: could not create the mission draft: ${err.message}`, { level: "warning" }),
+                    );
+                }
+                sendJson(200, next);
                 return;
             }
             res.setHeader("Content-Type", "text/html; charset=utf-8");
-            res.end(renderPage());
+            res.end(renderPage(token));
         } catch (err) {
-            res.statusCode = 500;
-            res.end(String(err?.message ?? err));
+            sendJson(500, { error: String(err?.message ?? err) });
         }
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -221,6 +361,7 @@ session = await joinSession({
                 const reminder = await trackPrompt(input.prompt);
                 return reminder ? { additionalContext: reminder } : undefined;
             },
+            onAgentStop: async (input) => nudgeIfNoPlan(input),
         },
     },
     canvases: { definitions: [
@@ -239,7 +380,7 @@ session = await joinSession({
                 let entry = servers.get(ctx.instanceId);
                 if (!entry) {
                     const live = ctx.session;
-                    entry = await startServer(() => workspaceOrNull(live) ?? workspaceOrNull(session));
+                    entry = await startServer(() => (workspaceOrNull(live) ? live : session));
                     servers.set(ctx.instanceId, entry);
                 }
                 return { title: declaration.displayName, url: entry.url };
@@ -270,3 +411,7 @@ session.on("session.idle", (event) => {
     pendingOutcome = null;
     trackTurnEnd(result.outcome, result.detail);
 });
+
+// Automatic mode: draft a mission from existing prompts and show the canvas
+// in every session, new or resumed. Not awaited so startup is never delayed.
+startAutomatic(session).catch(() => {});

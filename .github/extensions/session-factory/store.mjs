@@ -91,6 +91,7 @@ export function setPlan(prev, { mission, steps }, now = new Date().toISOString()
     if (titles.length === 0) throw new MissionFlowError("steps must contain at least one non-empty step.");
 
     const state = prev ? clone(prev) : emptyState(now);
+    delete state.draft;
     const previous = new Map(state.steps.map((s) => [s.title.toLowerCase(), s]));
     const isRevision = state.steps.length > 0;
     const blockedTitle = state.blocker?.step ? state.steps[state.blocker.step - 1]?.title.toLowerCase() : null;
@@ -194,6 +195,36 @@ export function setBlocker(prev, { reason, step }, now = new Date().toISOString(
     return state;
 }
 
+export const MAX_DRAFT_PROMPTS = 5;
+
+/**
+ * Build a draft mission from the session's user prompts (oldest first) when no
+ * mission-flow file exists yet. The extension cannot call a model on its own,
+ * so the draft only names the mission from the first prompt; the agent turns
+ * it into real steps via mission_flow_set_plan. Returns null without prompts.
+ */
+export function createDraft(prompts, now = new Date().toISOString()) {
+    const clean = (prompts ?? []).map((p) => oneLine(p, MAX_PROMPT_CHARS)).filter(Boolean);
+    if (clean.length === 0) return null;
+    const state = emptyState(now);
+    state.mission = oneLine(prompts.find((p) => oneLine(p, 1)), 200);
+    state.draft = true;
+    const earlier = clean.length - MAX_DRAFT_PROMPTS;
+    addActivity(
+        state,
+        "plan",
+        `Draft created from ${clean.length} prompt${clean.length === 1 ? "" : "s"} in this session${earlier > 0 ? ` (${earlier} earlier not shown)` : ""}`,
+        now,
+    );
+    for (const p of clean.slice(-MAX_DRAFT_PROMPTS)) addActivity(state, "prompt", p, now);
+    return state;
+}
+
+/** True when automatic mode should still get the agent to build real steps. */
+export function needsPlan(state) {
+    return !state || !!state.draft || (state.steps?.length ?? 0) === 0;
+}
+
 /** Record that the user submitted a prompt (a short excerpt, not a transcript). */
 export function recordPrompt(prev, prompt, now = new Date().toISOString()) {
     const state = clone(prev);
@@ -241,6 +272,7 @@ export function summarize(state) {
     }
     return {
         exists: true,
+        draft: !!state.draft,
         mission: state.mission,
         steps: state.steps.map((s, i) => ({ number: i + 1, ...s })),
         activeStep: activeStep(state),
@@ -252,18 +284,39 @@ export function summarize(state) {
     };
 }
 
-/** One short paragraph injected into each prompt while a mission exists. */
-export function contextReminder(state) {
-    if (!state?.mission) return undefined;
+/**
+ * Short context injected into each prompt. Without automatic mode it appears
+ * only while a mission exists; with automatic mode it also tells the agent to
+ * build and maintain the plan within the same turn.
+ */
+export function contextReminder(state, { auto = false } = {}) {
+    if (!state?.mission) {
+        if (!auto) return undefined;
+        return [
+            "[Session Factory mission flow] Automatic mode is on and this session has no mission plan yet.",
+            "Before your final answer this turn, call mission_flow_set_plan with a one-sentence mission and 3–7 ordered steps derived from the whole conversation, then mark the step you are working on active. Follow the mission-flow skill.",
+        ].join("\n");
+    }
     const { done, total } = progress(state);
     const active = activeStep(state);
-    const lines = [
-        `[Session Factory mission flow] Mission: ${state.mission}`,
-        `Progress: ${done}/${total} done. Active step: ${active ? `${active.number}. ${active.title}` : "none"}.`,
-    ];
+    const lines = [`[Session Factory mission flow] Mission${state.draft ? " (draft)" : ""}: ${state.mission}`];
+    if (state.draft || total === 0) {
+        lines.push(
+            auto
+                ? "No plan steps yet. Before your final answer this turn, call mission_flow_set_plan with a refined one-sentence mission and 3–7 ordered steps derived from the whole conversation, then mark the step you are working on active."
+                : "No plan steps yet.",
+        );
+    } else {
+        lines.push(`Progress: ${done}/${total} done. Active step: ${active ? `${active.number}. ${active.title}` : "none"}.`);
+    }
     if (state.blocker) lines.push(`Blocker: ${state.blocker.reason}`);
     if (state.turn?.lastOutcome && state.turn.lastOutcome !== "completed") {
         lines.push(`Previous turn ended: ${state.turn.lastOutcome}; re-check the active step before continuing.`);
+    }
+    if (auto) {
+        lines.push(
+            "Automatic mode: keep the mission flow in sync during this turn, before your final answer. Revise the plan with mission_flow_set_plan if this prompt changes the goal or scope, mark the step you work on active, and mark steps done only with verified evidence.",
+        );
     }
     lines.push(
         "Follow the mission-flow skill: call mission_flow_get if unsure, update steps with mission_flow_update_step only after verifying the work, and never mark a step done just because a reply says so.",

@@ -19,6 +19,22 @@ Tools:
 | `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`) or `blocked` (needs `note`). |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
 
+## Automatic mode
+
+When **automatic mission flow** is on (the default; toggled from the canvas ⚙ settings button),
+the extension opens the canvas in every session and drafts a mission from the chat's prompts
+when no plan exists. Each prompt then carries a reminder telling you to act **within this turn,
+before your final answer**:
+
+- **Draft or no steps:** call `mission_flow_set_plan` with a refined one-sentence mission and 3–7
+  ordered steps derived from the whole conversation, then mark the current step `active`.
+- **Plan exists:** revise it if the prompt changes the goal or scope, keep the active step
+  current, and mark verified steps `done` with evidence.
+
+If a turn ends while the plan is still a draft, the extension sends one
+`[Session Factory] …` follow-up asking for the steps; do only that and stop, without repeating
+the previous answer. Rules below still apply: never mark a step done without verification.
+
 ## Every turn
 
 1. **Start of turn.** If the prompt carries a `[Session Factory mission flow]` reminder, or the
@@ -27,7 +43,8 @@ Tools:
    assuming any of it was finished.
 2. **New multi-step goal.** When the user gives the session a goal that needs several distinct
    steps and no mission exists, call `mission_flow_set_plan` with a one-sentence mission and 3–8
-   short, outcome-oriented steps in execution order. Do not create a plan for one-shot questions.
+   short, outcome-oriented steps in execution order. Without automatic mode, do not create a plan
+   for one-shot questions.
 3. **Before working a step**, mark it `active`. Only one step is active at a time.
 4. **Mark `done` only after verification** you performed this session: tests or a build passed,
    a file or command output was inspected, a push succeeded. Put that check in `evidence`.
@@ -45,5 +62,5 @@ Tools:
 - Branch, nest or reorder steps arbitrarily; the MVP is one linear checklist.
 - Copy conversation text into steps, notes or evidence. Keep entries short.
 - Edit `mission-flow.json` by hand; always use the tools so the activity trail stays consistent.
-- Open the canvas unprompted on every turn. Open it (`open_canvas` with
-  `canvasId: "session-factory"`) when the user asks to see progress.
+- Open the canvas unprompted on every turn. Automatic mode opens it once per session; otherwise
+  open it (`open_canvas` with `canvasId: "session-factory"`) when the user asks to see progress.

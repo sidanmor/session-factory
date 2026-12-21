@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
     MAX_ACTIVITY,
+    MAX_DRAFT_PROMPTS,
     MissionFlowError,
     contextReminder,
+    createDraft,
     loadState,
     missionFilePath,
+    needsPlan,
     recordPrompt,
     recordTurnEnd,
     saveState,
@@ -17,6 +20,7 @@ import {
     summarize,
     updateStep,
 } from "../store.mjs";
+import { loadSettings, saveSettings, settingsFilePath } from "../settings.mjs";
 
 const plan = () => setPlan(null, { mission: "Ship feature", steps: ["Design", "Build", "Test"] });
 
@@ -122,6 +126,55 @@ test("state round-trips through the session workspace file", async () => {
         await saveState(file, plan());
         assert.equal((await loadState(file)).mission, "Ship feature");
         assert.ok(file.startsWith(join(dir, "files", "session-factory")));
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("createDraft names the mission from the first prompt and keeps recent prompts only", () => {
+    assert.equal(createDraft([]), null);
+    assert.equal(createDraft(["  ", ""]), null);
+    const prompts = ["", "Build the billing export", ...Array.from({ length: 8 }, (_, i) => `follow-up ${i}`)];
+    const s = createDraft(prompts);
+    const summary = summarize(s);
+    assert.equal(summary.exists, true);
+    assert.equal(summary.draft, true);
+    assert.equal(summary.mission, "Build the billing export");
+    assert.deepEqual(summary.progress, { done: 0, total: 0 });
+    const promptEntries = s.activity.filter((a) => a.kind === "prompt").map((a) => a.text);
+    assert.equal(promptEntries.length, MAX_DRAFT_PROMPTS);
+    assert.equal(promptEntries.at(-1), "follow-up 7");
+    assert.match(s.activity[0].text, /9 prompts .*4 earlier not shown/);
+});
+
+test("setPlan turns a draft into a real plan", () => {
+    const draft = createDraft(["Build the billing export"]);
+    assert.equal(needsPlan(draft), true);
+    const s = setPlan(draft, { mission: "Ship billing export", steps: ["Design", "Build"] });
+    assert.equal(summarize(s).draft, false);
+    assert.equal(needsPlan(s), false);
+    assert.equal(needsPlan(null), true);
+});
+
+test("automatic mode reminders ask for a plan or for in-turn updates", () => {
+    assert.equal(contextReminder(null, { auto: false }), undefined);
+    assert.match(contextReminder(null, { auto: true }), /no mission plan yet[\s\S]*mission_flow_set_plan/);
+    const draft = createDraft(["Build the billing export"]);
+    assert.match(contextReminder(draft, { auto: true }), /\(draft\)[\s\S]*No plan steps yet\. Before your final answer/);
+    assert.doesNotMatch(contextReminder(draft), /Before your final answer/);
+    assert.match(contextReminder(plan(), { auto: true }), /Progress: 0\/3[\s\S]*Automatic mode: keep the mission flow in sync/);
+    assert.doesNotMatch(contextReminder(plan()), /Automatic mode/);
+});
+
+test("settings default to automatic mission flow and persist changes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sf-settings-"));
+    try {
+        const file = settingsFilePath(dir);
+        assert.ok(file.startsWith(join(dir, "extensions", "session-factory", "artifacts")));
+        assert.deepEqual(await loadSettings(file), { autoMissionFlow: true });
+        assert.deepEqual(await saveSettings({ autoMissionFlow: false }, file), { autoMissionFlow: false });
+        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false });
+        assert.deepEqual(await saveSettings({ autoMissionFlow: "yes" }, file), { autoMissionFlow: false });
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
