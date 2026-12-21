@@ -19,9 +19,9 @@ Tools:
 | `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`) or `blocked` (needs `note`). |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
 
-The **Session Flow** canvas has a per-canvas List/Graph switch and a **Default view** setting.
-Changing the toolbar switch affects only that open canvas; changing the setting controls the view
-used by newly opened canvases and future sessions.
+The **Session Flow** canvas has per-canvas Current Mission/Full Session and List/Graph switches.
+The **Default flow** and **Default view** settings control the initial selection for newly opened
+canvases; toolbar switches affect only the open canvas.
 Switch between **Current Mission** and **Full Session** to see either the current plan or
 all saved missions and the session's user requests.
 

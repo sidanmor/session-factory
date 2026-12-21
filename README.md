@@ -36,7 +36,8 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   **List / Graph** switch — List shows the checklist, Graph shows a flow from Start through each
   step to Mission complete, with arrows colored by progress — and the ⚙ settings button. The
   toolbar switch is local to the open canvas. Settings include a **Default view** selector
-  (List or Graph) that applies to newly opened canvases and is remembered across sessions.
+  (List or Graph) and a **Default flow** selector (Current Mission or Full Session); both
+  apply to newly opened canvases and are remembered across sessions.
   Settings are saved through a per-server-token POST.
 
 Use **Current Mission / Full Session** to switch between the current checklist and the session
@@ -57,8 +58,9 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 A global setting, **on by default**, toggled from the canvas ⚙ settings button and stored in
 `$COPILOT_HOME/extensions/session-factory/artifacts/settings.json` (default `~/.copilot`).
 Automatic mission flow is on by default. **Default view** starts at List and can be changed to
-Graph in settings. Choosing List or Graph from the toolbar affects only the open canvas; new
-canvas instances use the selected default. Existing `view` preferences are migrated to
+Graph in settings. **Default flow** starts at Current Mission and can be changed to Full Session
+in settings. Choosing a flow or List/Graph from the toolbar affects only the open canvas; new
+canvas instances use the selected defaults. Existing `view` preferences are migrated to
 `defaultView` when settings are loaded. When automatic mission flow is on:
 
 - **Every session shows the canvas.** At extension start (new or resumed session) the Mission

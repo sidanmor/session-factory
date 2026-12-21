@@ -42,7 +42,7 @@ import {
     summarizeSession,
     updateStep,
 } from "./store.mjs";
-import { VIEWS, loadSettings, saveSettings } from "./settings.mjs";
+import { SCOPES, VIEWS, loadSettings, saveSettings } from "./settings.mjs";
 import { renderPage } from "./canvas-page.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
@@ -360,6 +360,13 @@ async function startServer(getSession) {
                         return;
                     }
                     patch.defaultView = body.defaultView;
+                }
+                if ("defaultScope" in body) {
+                    if (!SCOPES.includes(body.defaultScope)) {
+                        sendJson(400, { error: `defaultScope must be one of ${SCOPES.join(", ")}` });
+                        return;
+                    }
+                    patch.defaultScope = body.defaultScope;
                 }
                 if (Object.keys(patch).length === 0) {
                     sendJson(400, { error: "no supported setting in request" });

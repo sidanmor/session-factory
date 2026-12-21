@@ -98,6 +98,12 @@ export function renderPage(token) {
         <option value="graph">Graph</option>
       </select>
     </label>
+    <label class="setting" for="default-scope">Default flow
+      <select id="default-scope">
+        <option value="mission">Current Mission</option>
+        <option value="session">Full Session</option>
+      </select>
+    </label>
     <div class="muted" id="settings-status" aria-live="polite"></div>
   </div>
 </div>
@@ -206,6 +212,7 @@ const gear = document.getElementById('gear');
 const panel = document.getElementById('panel');
 const autoBox = document.getElementById('auto');
 const defaultViewBox = document.getElementById('default-view');
+const defaultScopeBox = document.getElementById('default-scope');
 const status = document.getElementById('settings-status');
 const viewButtons = Array.from(document.querySelectorAll('[data-view]'));
 const scopeButtons = Array.from(document.querySelectorAll('[data-scope]'));
@@ -264,6 +271,10 @@ scopeButtons.forEach((b) => b.addEventListener('click', () => {
   paint();
   refreshSession();
 }));
+function setScope(next) {
+  scope = next === 'session' ? 'session' : 'mission';
+  scopeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scope === scope)));
+}
 function setPanel(open) { panel.hidden = !open; gear.setAttribute('aria-expanded', String(open)); if (open) autoBox.focus(); }
 gear.addEventListener('click', (e) => { e.stopPropagation(); setPanel(panel.hidden); });
 panel.addEventListener('click', (e) => e.stopPropagation());
@@ -297,6 +308,24 @@ defaultViewBox.addEventListener('change', async () => {
     status.textContent = 'Could not save the default view. Try again.';
   } finally { saving = false; defaultViewBox.disabled = false; }
 });
+defaultScopeBox.addEventListener('change', async () => {
+  const previousDefault = lastState?.settings?.defaultScope || 'mission';
+  const nextDefault = defaultScopeBox.value;
+  saving = true; defaultScopeBox.disabled = true; status.textContent = 'Saving…';
+  try {
+    const saved = await postSettings({ defaultScope: nextDefault });
+    if (lastState?.settings) lastState.settings.defaultScope = saved.defaultScope;
+    defaultScopeBox.value = saved.defaultScope;
+    setScope(saved.defaultScope);
+    paint();
+    refreshSession();
+    status.textContent = 'Default saved. Applies to newly opened sessions.';
+    last = '';
+  } catch (e) {
+    defaultScopeBox.value = previousDefault;
+    status.textContent = 'Could not save the default flow. Try again.';
+  } finally { saving = false; defaultScopeBox.disabled = false; }
+});
 let last = '';
 async function tick() {
   try {
@@ -309,8 +338,10 @@ async function tick() {
       if (lastState.settings) {
         autoBox.checked = !!lastState.settings.autoMissionFlow;
         if (!saving) defaultViewBox.value = lastState.settings.defaultView || 'list';
+        if (!saving) defaultScopeBox.value = lastState.settings.defaultScope || 'mission';
         if (initializeView) {
           setView(defaultViewBox.value);
+          setScope(defaultScopeBox.value);
           viewInitialized = true;
         }
       }

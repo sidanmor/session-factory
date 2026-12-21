@@ -7,7 +7,8 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const VIEWS = Object.freeze(["list", "graph"]);
-export const DEFAULT_SETTINGS = Object.freeze({ autoMissionFlow: true, defaultView: "list" });
+export const SCOPES = Object.freeze(["mission", "session"]);
+export const DEFAULT_SETTINGS = Object.freeze({ autoMissionFlow: true, defaultView: "list", defaultScope: "mission" });
 
 export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(homedir(), ".copilot")) {
     return join(copilotHome, "extensions", "session-factory", "artifacts", "settings.json");
@@ -18,6 +19,7 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     if (raw && typeof raw.autoMissionFlow === "boolean") out.autoMissionFlow = raw.autoMissionFlow;
     if (raw && VIEWS.includes(raw.defaultView)) out.defaultView = raw.defaultView;
     else if (raw && VIEWS.includes(raw.view)) out.defaultView = raw.view;
+    if (raw && SCOPES.includes(raw.defaultScope)) out.defaultScope = raw.defaultScope;
     return out;
 }
 
