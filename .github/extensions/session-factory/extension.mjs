@@ -9,7 +9,8 @@
 // Automatic mission flow (global setting, on by default, toggled from the
 // canvas settings button) opens the canvas in every session, drafts a mission
 // from the session's prompts when no file exists, and asks the agent through
-// per-prompt context to build and maintain the plan within its turn.
+// per-prompt context to build and maintain the plan within its turn. The
+// global default view is separate from the open canvas's local view switch.
 //
 // extension.json intentionally omits `"initialization": "module"`: hooks and
 // background event observers must not depend on request-driven activation, so
@@ -17,7 +18,7 @@
 //
 // Module layout:
 //   store.mjs        pure state transitions + JSON persistence (unit tested)
-//   settings.mjs     global user settings (automatic mission flow)
+//   settings.mjs     global user settings (automatic mission flow, default view)
 //   canvas-page.mjs  HTML page rendered by the canvas
 //   test/            node:test suite
 
@@ -326,12 +327,12 @@ async function startServer(getSession) {
                     }
                     patch.autoMissionFlow = body.autoMissionFlow;
                 }
-                if ("view" in body) {
-                    if (!VIEWS.includes(body.view)) {
-                        sendJson(400, { error: `view must be one of ${VIEWS.join(", ")}` });
+                if ("defaultView" in body) {
+                    if (!VIEWS.includes(body.defaultView)) {
+                        sendJson(400, { error: `defaultView must be one of ${VIEWS.join(", ")}` });
                         return;
                     }
-                    patch.view = body.view;
+                    patch.defaultView = body.defaultView;
                 }
                 if (Object.keys(patch).length === 0) {
                     sendJson(400, { error: "no supported setting in request" });

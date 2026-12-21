@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,7 +20,7 @@ import {
     summarize,
     updateStep,
 } from "../store.mjs";
-import { loadSettings, saveSettings, settingsFilePath } from "../settings.mjs";
+import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, settingsFilePath } from "../settings.mjs";
 
 const plan = () => setPlan(null, { mission: "Ship feature", steps: ["Design", "Build", "Test"] });
 
@@ -172,17 +172,29 @@ test("automatic mode reminders ask for a plan or for in-turn updates", () => {
     assert.doesNotMatch(contextReminder(plan()), /Automatic mode/);
 });
 
-test("settings default to automatic mission flow and persist changes", async () => {
+test("settings default to automatic mission flow and List view, and persist changes", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sf-settings-"));
     try {
         const file = settingsFilePath(dir);
         assert.ok(file.startsWith(join(dir, "extensions", "session-factory", "artifacts")));
-        assert.deepEqual(await loadSettings(file), { autoMissionFlow: true, view: "list" });
-        assert.deepEqual(await saveSettings({ autoMissionFlow: false }, file), { autoMissionFlow: false, view: "list" });
-        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false, view: "list" });
-        assert.deepEqual(await saveSettings({ autoMissionFlow: "yes" }, file), { autoMissionFlow: false, view: "list" });
-        assert.deepEqual(await saveSettings({ view: "graph" }, file), { autoMissionFlow: false, view: "graph" });
-        assert.deepEqual(await saveSettings({ view: "tree" }, file), { autoMissionFlow: false, view: "graph" });
+        assert.deepEqual(DEFAULT_SETTINGS, { autoMissionFlow: true, defaultView: "list" });
+        assert.deepEqual(await loadSettings(file), { autoMissionFlow: true, defaultView: "list" });
+        assert.deepEqual(await saveSettings({ autoMissionFlow: false }, file), { autoMissionFlow: false, defaultView: "list" });
+        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false, defaultView: "list" });
+        assert.deepEqual(await saveSettings({ autoMissionFlow: "yes" }, file), { autoMissionFlow: false, defaultView: "list" });
+        assert.deepEqual(await saveSettings({ defaultView: "graph" }, file), { autoMissionFlow: false, defaultView: "graph" });
+        assert.deepEqual(await saveSettings({ defaultView: "tree" }, file), { autoMissionFlow: false, defaultView: "graph" });
+        assert.deepEqual(normalizeSettings({ autoMissionFlow: false, view: "graph" }), {
+            autoMissionFlow: false,
+            defaultView: "graph",
+        });
+        assert.deepEqual(normalizeSettings({ defaultView: "list", view: "graph" }), {
+            autoMissionFlow: true,
+            defaultView: "list",
+        });
+        await mkdir(join(dir, "extensions", "session-factory", "artifacts"), { recursive: true });
+        await writeFile(file, JSON.stringify({ autoMissionFlow: false, view: "graph" }));
+        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false, defaultView: "graph" });
     } finally {
         await rm(dir, { recursive: true, force: true });
     }

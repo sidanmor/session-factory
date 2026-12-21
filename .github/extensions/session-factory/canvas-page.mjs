@@ -48,6 +48,8 @@ export function renderPage(token) {
   .panel h2 { font-size: 13px; margin: 0 0 8px; }
   .row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
   .row input { margin-top: 3px; }
+  .setting { display: grid; gap: 4px; margin-top: 12px; font-size: 12px; }
+  .setting select { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
 
   /* Graph flow view: start node -> one node per step -> end node. */
   .flow { display: flex; flex-direction: column; align-items: center; margin: 14px 0 18px; }
@@ -86,6 +88,12 @@ export function renderPage(token) {
       <span>Automatic mission flow
         <div class="muted">Open this canvas in every session, draft the mission from the chat, and have Copilot keep the plan updated on every prompt and answer.</div>
       </span>
+    </label>
+    <label class="setting" for="default-view">Default view
+      <select id="default-view">
+        <option value="list">List</option>
+        <option value="graph">Graph</option>
+      </select>
     </label>
     <div class="muted" id="settings-status" aria-live="polite"></div>
   </div>
@@ -156,10 +164,12 @@ function render(s) {
 const gear = document.getElementById('gear');
 const panel = document.getElementById('panel');
 const autoBox = document.getElementById('auto');
+const defaultViewBox = document.getElementById('default-view');
 const status = document.getElementById('settings-status');
 const viewButtons = Array.from(document.querySelectorAll('[data-view]'));
 let saving = false;
 let lastState = null;
+let viewInitialized = false;
 async function postSettings(patch) {
   const res = await fetch('./settings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Factory-Token': TOKEN },
     body: JSON.stringify(patch) });
@@ -172,13 +182,8 @@ function setView(next) {
   viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
 }
 viewButtons.forEach((b) => b.addEventListener('click', async () => {
-  const previous = view;
-  if (b.dataset.view === previous) return;
+  if (b.dataset.view === view) return;
   setView(b.dataset.view); paint();
-  saving = true;
-  try { await postSettings({ view }); }
-  catch (e) { setView(previous); paint(); }
-  finally { saving = false; }
 }));
 function setPanel(open) { panel.hidden = !open; gear.setAttribute('aria-expanded', String(open)); if (open) autoBox.focus(); }
 gear.addEventListener('click', (e) => { e.stopPropagation(); setPanel(panel.hidden); });
@@ -197,6 +202,22 @@ autoBox.addEventListener('change', async () => {
     status.textContent = 'Could not save the setting. Try again.';
   } finally { saving = false; autoBox.disabled = false; }
 });
+defaultViewBox.addEventListener('change', async () => {
+  const previousDefault = lastState?.settings?.defaultView || 'list';
+  const nextDefault = defaultViewBox.value;
+  saving = true; defaultViewBox.disabled = true; status.textContent = 'Saving…';
+  try {
+    const saved = await postSettings({ defaultView: nextDefault });
+    if (lastState?.settings) lastState.settings.defaultView = saved.defaultView;
+    setView(saved.defaultView);
+    paint();
+    status.textContent = 'Default saved. Applies to newly opened sessions.';
+    last = '';
+  } catch (e) {
+    defaultViewBox.value = previousDefault;
+    status.textContent = 'Could not save the default view. Try again.';
+  } finally { saving = false; defaultViewBox.disabled = false; }
+});
 let last = '';
 async function tick() {
   try {
@@ -205,9 +226,13 @@ async function tick() {
     if (text !== last) {
       last = text;
       lastState = JSON.parse(text);
-      if (!saving && lastState.settings) {
+      if (lastState.settings) {
         autoBox.checked = !!lastState.settings.autoMissionFlow;
-        setView(lastState.settings.view);
+        if (!saving) defaultViewBox.value = lastState.settings.defaultView || 'list';
+        if (!viewInitialized) {
+          setView(defaultViewBox.value);
+          viewInitialized = true;
+        }
       }
       paint();
     }

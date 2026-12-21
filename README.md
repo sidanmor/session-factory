@@ -12,7 +12,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/extension.mjs` | Extension entry (scaffolded with `extensions_manage scaffold kind=canvas`): tools, hook, session-event observers, canvas. |
 | `.github/extensions/session-factory/extension.json` | Canvas declaration (`session-factory`) and its read-only `get_mission_flow` action. |
 | `.github/extensions/session-factory/store.mjs` | Pure state transitions and JSON persistence. |
-| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, on by default; list or graph view). |
+| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow and default view). |
 | `.github/extensions/session-factory/canvas-page.mjs` | Canvas page: list and graph flow views, view switch and ⚙ settings button. |
 | `.github/extensions/session-factory/test/` | `node:test` suite for the state and settings logic. |
 | `.github/skills/mission-flow/SKILL.md` | Skill telling the agent how to read/update the plan each turn. |
@@ -34,15 +34,21 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 - **Canvas.** A loopback HTTP server per canvas instance serves the page and a JSON snapshot that
   the page polls every 1.5 s. The mission flow is read-only. The toolbar (top right) has a
   **List / Graph** switch — List shows the checklist, Graph shows a flow from Start through each
-  step to Mission complete, with arrows colored by progress — and the ⚙ settings button. Both
-  save through a per-server-token POST; the chosen view is remembered for all sessions.
+  step to Mission complete, with arrows colored by progress — and the ⚙ settings button. The
+  toolbar switch is local to the open canvas. Settings include a **Default view** selector
+  (List or Graph) that applies to newly opened canvases and is remembered across sessions.
+  Settings are saved through a per-server-token POST.
 
 Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to show mission progress.
 
 ## Automatic mission flow
 
 A global setting, **on by default**, toggled from the canvas ⚙ settings button and stored in
-`$COPILOT_HOME/extensions/session-factory/artifacts/settings.json` (default `~/.copilot`). When on:
+`$COPILOT_HOME/extensions/session-factory/artifacts/settings.json` (default `~/.copilot`).
+Automatic mission flow is on by default. **Default view** starts at List and can be changed to
+Graph in settings. Choosing List or Graph from the toolbar affects only the open canvas; new
+canvas instances use the selected default. Existing `view` preferences are migrated to
+`defaultView` when settings are loaded. When automatic mission flow is on:
 
 - **Every session shows the canvas.** At extension start (new or resumed session) the Mission
   Flow canvas opens if it is not already open.
