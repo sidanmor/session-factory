@@ -5,8 +5,8 @@ description: Keep this session's Session Factory mission flow (a persistent, lin
 
 # Mission flow
 
-The `session-factory` project extension (`.github/extensions/session-factory/`) stores one
-linear checklist per Copilot session in the session workspace
+The `session-factory` project extension (`.github/extensions/session-factory/`) stores a
+current checklist and archives previous missions in the session workspace
 (`<session workspace>/files/session-factory/mission-flow.json`) and shows it, read-only, in the
 **Session Flow** canvas (`canvasId: session-factory`).
 
@@ -15,13 +15,15 @@ Tools:
 | Tool | Use |
 | --- | --- |
 | `mission_flow_get` | Read mission, steps, active step, blocker and progress. |
-| `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`). Unchanged step titles keep their status. |
+| `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`). Unchanged step titles keep their status on revisions. Set `newMission: true` for a distinct goal to archive the previous plan. |
 | `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`) or `blocked` (needs `note`). |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
 
 The **Session Flow** canvas has a per-canvas List/Graph switch and a **Default view** setting.
 Changing the toolbar switch affects only that open canvas; changing the setting controls the view
 used by newly opened canvases and future sessions.
+Switch between **Current Mission** and **Full Session** to see either the current plan or
+all saved missions and the session's user requests.
 
 ## Automatic mode
 
@@ -32,8 +34,8 @@ before your final answer**:
 
 - **Draft or no steps:** call `mission_flow_set_plan` with a refined one-sentence mission and 3–7
   ordered steps derived from the whole conversation, then mark the current step `active`.
-- **Plan exists:** revise it if the prompt changes the goal or scope, keep the active step
-  current, and mark verified steps `done` with evidence.
+- **Plan exists:** revise it when the scope changes within the same goal. For a distinct
+  goal, use `newMission: true`. Keep the active step current and mark verified steps `done`.
 
 If a turn ends while the plan is still a draft, the extension sends one
 `[Session Factory] …` follow-up asking for the steps; do only that and stop, without repeating

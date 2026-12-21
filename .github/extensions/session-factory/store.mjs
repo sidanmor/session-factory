@@ -1,4 +1,4 @@
-// Mission flow state: one linear checklist per Copilot session, persisted as
+// Mission flow state: a current checklist and past missions, persisted as
 // JSON in the session workspace. All mutation helpers are pure (they return a
 // new state) so they can be unit-tested without the Copilot runtime.
 
@@ -92,12 +92,17 @@ export class MissionFlowError extends Error {}
  * title matches an existing step (case-insensitive) keep their status,
  * evidence and note, so replanning never silently un-completes work.
  */
-export function setPlan(prev, { mission, steps }, now = new Date().toISOString()) {
+export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString()) {
     const titles = (steps ?? []).map((s) => oneLine(s, 200)).filter(Boolean);
     if (!oneLine(mission, 500)) throw new MissionFlowError("mission must be a non-empty string.");
     if (titles.length === 0) throw new MissionFlowError("steps must contain at least one non-empty step.");
 
-    const state = prev ? clone(prev) : emptyState(now);
+    const archive = newMission && prev?.steps.length > 0;
+    const state = prev && !archive ? clone(prev) : emptyState(now);
+    if (archive) {
+        state.pastMissions = [...(prev.pastMissions ?? []), missionSnapshot(prev)];
+        state.turn.state = prev.turn.state;
+    }
     delete state.draft;
     const previous = new Map(state.steps.map((s) => [s.title.toLowerCase(), s]));
     const isRevision = state.steps.length > 0;
@@ -272,6 +277,25 @@ export function progress(state) {
     return { done, total };
 }
 
+function missionSnapshot(state) {
+    return {
+        mission: state.mission,
+        steps: state.steps.map((s, i) => ({ number: i + 1, ...s })),
+        blocker: state.blocker,
+        progress: progress(state),
+        draft: !!state.draft,
+    };
+}
+
+export function summarizeSession(state, prompts) {
+    return {
+        pastMissions: state?.pastMissions ?? [],
+        currentMission: state?.mission ? missionSnapshot(state) : null,
+        requests: prompts.map(({ at, text }) => ({ at, text: promptText(text, MAX_PROMPT_CHARS) }))
+            .filter(({ text }) => text),
+    };
+}
+
 /** Compact snapshot for the canvas and tool results. */
 export function summarize(state) {
     if (!state || !state.mission) {
@@ -279,12 +303,8 @@ export function summarize(state) {
     }
     return {
         exists: true,
-        draft: !!state.draft,
-        mission: state.mission,
-        steps: state.steps.map((s, i) => ({ number: i + 1, ...s })),
+        ...missionSnapshot(state),
         activeStep: activeStep(state),
-        blocker: state.blocker,
-        progress: progress(state),
         turn: state.turn,
         activity: state.activity,
         updatedAt: state.updatedAt,
@@ -322,7 +342,7 @@ export function contextReminder(state, { auto = false } = {}) {
     }
     if (auto) {
         lines.push(
-            "Automatic mode: keep the mission flow in sync during this turn, before your final answer. Revise the plan with mission_flow_set_plan if this prompt changes the goal or scope, mark the step you work on active, and mark steps done only with verified evidence.",
+            "Automatic mode: keep the mission flow in sync during this turn, before your final answer. Revise the current plan for a scope change within the same goal. For a distinct goal, call mission_flow_set_plan with newMission: true to archive the previous plan. Mark the step you work on active and mark steps done only with verified evidence.",
         );
     }
     lines.push(

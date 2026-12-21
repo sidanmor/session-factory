@@ -39,6 +39,14 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   (List or Graph) that applies to newly opened canvases and is remembered across sessions.
   Settings are saved through a per-server-token POST.
 
+Use **Current Mission / Full Session** to switch between the current checklist and the session
+overview. Full Session shows archived missions in order, followed by the current mission and a
+timeline of user requests. Both scopes support List and Graph. When the user starts a distinct
+goal, `mission_flow_set_plan` with `newMission: true` archives the preceding plan with its
+step statuses; revisions within one goal keep updating the current checklist. Existing sessions
+show earlier requests from the chat, but plans replaced before archiving was available aren't
+reconstructed.
+
 Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to show mission progress.
 
 ## Automatic mission flow

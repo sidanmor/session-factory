@@ -18,11 +18,56 @@ import {
     setBlocker,
     setPlan,
     summarize,
+    summarizeSession,
     updateStep,
 } from "../store.mjs";
 import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, settingsFilePath } from "../settings.mjs";
 
 const plan = () => setPlan(null, { mission: "Ship feature", steps: ["Design", "Build", "Test"] });
+
+test("distinct missions archive the prior checklist without sharing step state", async () => {
+    let first = updateStep(plan(), { step: 1, status: "done", evidence: "Approved design" });
+    first = setBlocker(first, { step: 2, reason: "Waiting for access" });
+    const revision = setPlan(first, { mission: "Ship revised feature", steps: ["Design", "Build"] });
+    assert.equal(summarizeSession(revision, []).pastMissions.length, 0);
+    const second = setPlan(revision, { mission: "Ship another feature", steps: ["Design"], newMission: true });
+    assert.equal(summarize(second).steps[0].status, "pending");
+    assert.equal(summarize(second).blocker, null);
+    const third = setPlan(second, { mission: "Ship third feature", steps: ["Release"], newMission: true });
+    const dir = await mkdtemp(join(tmpdir(), "sf-history-"));
+    try {
+        const file = missionFilePath(dir);
+        await saveState(file, third);
+        const flow = summarizeSession(await loadState(file), []);
+        assert.deepEqual(flow.pastMissions.map((m) => m.mission), ["Ship revised feature", "Ship another feature"]);
+        assert.deepEqual(flow.pastMissions[0].progress, { done: 1, total: 2 });
+        assert.equal(flow.pastMissions[0].steps[0].evidence, "Approved design");
+        assert.equal(flow.pastMissions[0].blocker.reason, "Waiting for access");
+        assert.equal(flow.currentMission.mission, "Ship third feature");
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("an existing session shows historical requests without inventing prior plans", () => {
+    const requests = [
+        { at: "2025-01-01T10:00:00Z", text: "First request <canvas-context>private context</canvas-context>" },
+        { at: "2025-01-01T10:01:00Z", text: "<canvas-context>context only</canvas-context>" },
+        { at: "2025-01-01T10:02:00Z", text: "Second request" },
+    ];
+    const flow = summarizeSession(plan(), requests);
+    assert.deepEqual(flow.requests, [
+        { at: requests[0].at, text: "First request" },
+        requests[2],
+    ]);
+    assert.deepEqual(flow.pastMissions, []);
+    assert.equal(flow.currentMission.mission, "Ship feature");
+    assert.equal(summarizeSession(null, requests).requests.length, 2);
+    const fromDraft = setPlan(createDraft(["Draft request"]), {
+        mission: "First planned mission", steps: ["Build"], newMission: true,
+    });
+    assert.deepEqual(summarizeSession(fromDraft, []).pastMissions, []);
+});
 
 test("setPlan creates a linear checklist with progress 0/n", () => {
     const s = summarize(plan());

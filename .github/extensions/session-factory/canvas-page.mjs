@@ -1,7 +1,6 @@
 // Canvas page. The server serves this shell plus a JSON snapshot at ./state;
 // the page polls the snapshot and renders it as a list or a graph flow. The
-// toolbar (top right) switches views and opens settings; both save through a
-// token-protected POST to ./settings. The mission flow itself is read-only.
+// toolbar switches flow scope and layout locally. Only settings are saved.
 
 export function renderPage(token) {
     return `<!doctype html>
@@ -34,7 +33,7 @@ export function renderPage(token) {
   .auto-tag { font-size: 11px; color: var(--muted); }
 
   /* Toolbar: view switch + settings, pinned top right. */
-  .toolbar { position: sticky; top: 0; z-index: 2; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 0 8px; background: var(--bg); }
+  .toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 10px 0 8px; background: var(--bg); }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
   .seg button { border: 0; background: transparent; color: inherit; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
   .seg button + button { border-left: 1px solid var(--border); }
@@ -42,7 +41,7 @@ export function renderPage(token) {
   .gear { width: 30px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: inherit; cursor: pointer; font-size: 16px; line-height: 1; }
   .gear:hover, .gear[aria-expanded="true"] { border-color: var(--active); }
   .seg button:focus-visible, .gear:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); outline-offset: 1px; }
-  .panel { position: absolute; top: 44px; right: 0; width: 260px; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
+  .panel { position: absolute; top: 100%; right: 0; width: 260px; max-width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
            background: var(--bg); box-shadow: 0 6px 20px rgba(0,0,0,.2); }
   .panel[hidden] { display: none; }
   .panel h2 { font-size: 13px; margin: 0 0 8px; }
@@ -76,6 +75,10 @@ export function renderPage(token) {
 </head>
 <body>
 <div class="toolbar">
+  <div class="seg" role="group" aria-label="Flow scope">
+    <button type="button" data-scope="mission" aria-pressed="true">Current Mission</button>
+    <button type="button" data-scope="session" aria-pressed="false">Full Session</button>
+  </div>
   <div class="seg" role="group" aria-label="Session Flow view">
     <button type="button" id="view-list" data-view="list" aria-pressed="true">List</button>
     <button type="button" id="view-graph" data-view="graph" aria-pressed="false">Graph</button>
@@ -113,13 +116,13 @@ function stepDetail(st) {
   return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
     (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '');
 }
-function listView(s) {
+function listView(s, detail = stepDetail) {
   return '<ol>' + s.steps.map((st) =>
     '<li class="' + esc(st.status) + '"><span class="muted">' + st.number + '.</span>' +
-    '<div style="flex:1"><div class="title">' + esc(st.title) + '</div>' + stepDetail(st) +
+    '<div style="flex:1"><div class="title">' + esc(st.title) + '</div>' + detail(st) +
     '</div><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></li>').join('') + '</ol>';
 }
-function graphView(s) {
+function graphView(s, detail = stepDetail, endLabel = 'Mission complete') {
   const allDone = s.progress.total > 0 && s.progress.done === s.progress.total;
   const parts = ['<div class="node terminal done" aria-label="Start">Start</div>'];
   s.steps.forEach((st, i) => {
@@ -127,10 +130,10 @@ function graphView(s) {
     parts.push('<div class="edge ' + (reached ? 'done' : 'todo') + '" aria-hidden="true"></div>');
     parts.push('<div class="node ' + esc(st.status) + '" role="listitem" aria-label="Step ' + st.number + ', ' + esc(st.status) + ': ' + esc(st.title) + '">' +
       '<div class="nhead"><span class="num">STEP ' + st.number + '</span><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></div>' +
-      '<div class="ntitle">' + esc(st.title) + '</div>' + stepDetail(st) + '</div>');
+      '<div class="ntitle">' + esc(st.title) + '</div>' + detail(st) + '</div>');
   });
   parts.push('<div class="edge ' + (allDone ? 'done' : 'todo') + '" aria-hidden="true"></div>');
-  parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '" aria-label="Mission complete">' + (allDone ? 'Mission complete ✓' : 'Mission complete') + '</div>');
+  parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '">' + endLabel + (allDone ? ' ✓' : '') + '</div>');
   return '<div class="flow" role="list" aria-label="Session Flow graph">' + parts.join('') + '</div>';
 }
 function render(s) {
@@ -161,14 +164,49 @@ function render(s) {
     '<div class="muted">Active: ' + active + (s.turn && s.turn.state === 'running' ? ' · turn in progress' : '') + '</div>' +
     turn + blocker + (view === 'graph' ? graphView(s) : listView(s)) + activityList(s);
 }
+function renderSession(s) {
+  const missions = [...s.pastMissions, ...(s.currentMission ? [s.currentMission] : [])];
+  const steps = missions.map((m, i) => {
+    const current = m === s.currentMission;
+    const complete = m.progress.total > 0 && m.progress.done === m.progress.total;
+    return {
+      number: i + 1,
+      title: m.mission + (current ? ' (current)' : ''),
+      status: m.blocker ? 'blocked' : complete ? 'done' : current ? 'active' : 'pending',
+      mission: m,
+    };
+  });
+  const detail = ({ mission: m }) => {
+    const summary = m.draft ? 'Draft' : m.progress.done + '/' + m.progress.total + ' steps done';
+    const blocker = m.blocker ? '<div class="detail">Blocker: ' + esc(m.blocker.reason) + '</div>' : '';
+    return blocker + (m.steps.length
+      ? '<details><summary class="detail">' + summary + '</summary>' + listView(m) + '</details>'
+      : '<div class="detail">' + summary + '</div>');
+  };
+  const flow = { steps, progress: { done: steps.filter((st) => st.status === 'done').length, total: steps.length } };
+  const history = s.requests.map((r) =>
+    '<li><span class="muted">' + (r.at ? esc(new Date(r.at).toLocaleString()) + ' · ' : '') +
+    '</span>' + esc(r.text) + '</li>').join('');
+  return '<h1>Full Session</h1>' +
+    (steps.length ? (view === 'graph' ? graphView(flow, detail, 'Latest mission') : listView(flow, detail))
+      : '<p class="muted">No saved missions yet.</p>') +
+    '<h1>Session requests</h1><p class="muted">Requests from the chat, including those without a saved plan.</p>' +
+    '<ol class="activity">' + (history || '<li class="muted">No requests yet.</li>') + '</ol>';
+}
 const gear = document.getElementById('gear');
 const panel = document.getElementById('panel');
 const autoBox = document.getElementById('auto');
 const defaultViewBox = document.getElementById('default-view');
 const status = document.getElementById('settings-status');
 const viewButtons = Array.from(document.querySelectorAll('[data-view]'));
+const scopeButtons = Array.from(document.querySelectorAll('[data-scope]'));
 let saving = false;
 let lastState = null;
+let scope = 'mission';
+let sessionFlow = null;
+let sessionText = '';
+let sessionError = '';
+let fetchingSession = false;
 let viewInitialized = false;
 async function postSettings(patch) {
   const res = await fetch('./settings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Factory-Token': TOKEN },
@@ -176,7 +214,32 @@ async function postSettings(patch) {
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return res.json();
 }
-function paint() { if (lastState) document.getElementById('root').innerHTML = render(lastState); }
+function paint() {
+  const root = document.getElementById('root');
+  if (scope === 'session') {
+    root.innerHTML = sessionFlow ? renderSession(sessionFlow) : '<p class="muted">' +
+      (sessionError || 'Loading full session flow…') + '</p>';
+  } else {
+    root.innerHTML = lastState ? render(lastState) : '<p class="muted">Loading session flow…</p>';
+  }
+}
+async function refreshSession() {
+  if (scope !== 'session' || fetchingSession) return;
+  fetchingSession = true;
+  try {
+    const res = await fetch('./session-flow', { cache: 'no-store', headers: { 'X-Session-Factory-Token': TOKEN } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const text = await res.text();
+    if (text !== sessionText) {
+      sessionFlow = JSON.parse(text);
+      sessionText = text;
+      if (scope === 'session') paint();
+    }
+  } catch {
+    sessionError = 'Could not load the full session flow. Retrying…';
+    if (scope === 'session' && !sessionFlow) paint();
+  } finally { fetchingSession = false; }
+}
 function setView(next) {
   view = next === 'graph' ? 'graph' : 'list';
   viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
@@ -184,6 +247,13 @@ function setView(next) {
 viewButtons.forEach((b) => b.addEventListener('click', async () => {
   if (b.dataset.view === view) return;
   setView(b.dataset.view); paint();
+}));
+scopeButtons.forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.scope === scope) return;
+  scope = b.dataset.scope;
+  scopeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scope === scope)));
+  paint();
+  refreshSession();
 }));
 function setPanel(open) { panel.hidden = !open; gear.setAttribute('aria-expanded', String(open)); if (open) autoBox.focus(); }
 gear.addEventListener('click', (e) => { e.stopPropagation(); setPanel(panel.hidden); });
@@ -226,20 +296,22 @@ async function tick() {
     if (text !== last) {
       last = text;
       lastState = JSON.parse(text);
+      const initializeView = !viewInitialized && !!lastState.settings;
       if (lastState.settings) {
         autoBox.checked = !!lastState.settings.autoMissionFlow;
         if (!saving) defaultViewBox.value = lastState.settings.defaultView || 'list';
-        if (!viewInitialized) {
+        if (initializeView) {
           setView(defaultViewBox.value);
           viewInitialized = true;
         }
       }
-      paint();
+      if (scope === 'mission' || initializeView) paint();
     }
   } catch (e) { /* extension may be reloading; keep last render */ }
 }
 tick();
 setInterval(tick, 1500);
+setInterval(refreshSession, 1500);
 </script>
 </body>
 </html>`;

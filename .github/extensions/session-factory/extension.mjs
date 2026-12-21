@@ -39,6 +39,7 @@ import {
     setBlocker,
     setPlan,
     summarize,
+    summarizeSession,
     updateStep,
 } from "./store.mjs";
 import { VIEWS, loadSettings, saveSettings } from "./settings.mjs";
@@ -119,11 +120,12 @@ const tools = [
     {
         name: "mission_flow_set_plan",
         description:
-            "Create or revise this session's mission flow as one linear, ordered checklist. Revising keeps the status/evidence of steps whose titles are unchanged. Use when the user states a multi-step goal or the plan materially changes.",
+            "Create or revise the current mission as one linear checklist. Revising keeps status and evidence for unchanged step titles. For a distinct goal, set newMission to true to archive the previous plan in Full Session.",
         parameters: {
             type: "object",
             properties: {
                 mission: { type: "string", description: "One-sentence mission for this session." },
+                newMission: { type: "boolean", description: "True for a distinct goal; omit for a revision of the current mission." },
                 steps: {
                     type: "array",
                     items: { type: "string" },
@@ -177,14 +179,27 @@ const tools = [
 
 // User prompts already in this session, oldest first. Excludes hidden skill
 // injections, inter-agent prompts, autopilot continuations and our own nudges.
+async function readUserRequests(s) {
+    const events = await s.getEvents();
+    return events
+        .filter((e) => e.type === "user.message" && !e.agentId)
+        .filter((e) => (!e.data?.source || e.data.source === "user") && !e.data?.isAutopilotContinuation)
+        .map((e) => ({ at: e.timestamp, text: String(e.data?.content ?? "") }))
+        .filter(({ text }) => text.trim() && !text.startsWith(NUDGE_PREFIX));
+}
+
+let requestsCache;
+function sessionRequests(s) {
+    requestsCache ??= readUserRequests(s).catch((err) => {
+        requestsCache = undefined;
+        throw err;
+    });
+    return requestsCache;
+}
+
 async function historyPrompts(s) {
     try {
-        const events = await s.getEvents();
-        return events
-            .filter((e) => e.type === "user.message" && !e.agentId)
-            .filter((e) => (!e.data?.source || e.data.source === "user") && !e.data?.isAutopilotContinuation)
-            .map((e) => String(e.data?.content ?? ""))
-            .filter((text) => text.trim() && !text.startsWith(NUDGE_PREFIX));
+        return (await readUserRequests(s)).map(({ text }) => text);
     } catch (err) {
         await s.log(`session-factory: could not read session history: ${err.message}`, { level: "warning" });
         return [];
@@ -304,6 +319,15 @@ async function startServer(getSession) {
         try {
             const live = getSession();
             const ws = workspaceOrNull(live);
+            if (req.url === "/session-flow" && req.method === "GET") {
+                if (req.headers["x-session-factory-token"] !== token) {
+                    sendJson(403, { error: "forbidden" });
+                    return;
+                }
+                const state = ws ? await loadState(missionFilePath(ws)) : null;
+                sendJson(200, summarizeSession(state, live ? await sessionRequests(live) : []));
+                return;
+            }
             if (req.url?.startsWith("/state")) {
                 const state = ws ? await loadState(missionFilePath(ws)) : null;
                 sendJson(200, { ...summarize(state), settings: await loadSettings() });
@@ -413,6 +437,7 @@ session = await joinSession({
 });
 
 // Turn lifecycle. Only root-agent events count (sub-agent events carry agentId).
+session.on("user.message", () => { requestsCache = undefined; });
 session.on("abort", (event) => {
     if (event.agentId) return;
     pendingOutcome = { outcome: "interrupted", detail: event.data?.reason };
