@@ -49,6 +49,21 @@ test("distinct missions archive the prior checklist without sharing step state",
     }
 });
 
+test("full session progress counts all saved steps but only the current active step", () => {
+    let first = updateStep(plan(), { step: 1, status: "done", evidence: "Approved design" });
+    first = updateStep(first, { step: 2, status: "active" });
+    const second = setPlan(first, { mission: "Next goal", steps: ["Deploy", "Monitor"], newMission: true });
+    const withDone = updateStep(second, { step: 1, status: "done", evidence: "Deployment confirmed" });
+    const requests = [{ text: "A request without a plan" }];
+    const flow = summarizeSession(withDone, requests);
+    assert.deepEqual(flow.progress, { done: 2, total: 5 });
+    assert.deepEqual(flow.currentMission.progress, { done: 1, total: 2 });
+    assert.equal(flow.activeStep, null);
+    const active = summarizeSession(updateStep(withDone, { step: 2, status: "active" }), requests);
+    assert.equal(active.activeStep.title, "Monitor");
+    assert.deepEqual(summarizeSession(null, requests).progress, { done: 0, total: 0 });
+});
+
 test("an existing session shows historical requests without inventing prior plans", () => {
     const requests = [
         { at: "2025-01-01T10:00:00Z", text: "First request <canvas-context>private context</canvas-context>" },

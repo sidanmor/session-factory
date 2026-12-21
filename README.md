@@ -41,7 +41,10 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 
 Use **Current Mission / Full Session** to switch between the current checklist and the session
 overview. Full Session shows archived missions in order, followed by the current mission and a
-timeline of user requests. Both scopes support List and Graph. When the user starts a distinct
+timeline of user requests. Its header shows the automatic tracking setting, the current mission,
+and combined step progress across saved missions. Only the current mission can have an active
+step; chat requests without a saved plan are not counted as steps.
+Both scopes support List and Graph. When the user starts a distinct
 goal, `mission_flow_set_plan` with `newMission: true` archives the preceding plan with its
 step statuses; revisions within one goal keep updating the current checklist. Existing sessions
 show earlier requests from the chat, but plans replaced before archiving was available aren't

@@ -288,9 +288,18 @@ function missionSnapshot(state) {
 }
 
 export function summarizeSession(state, prompts) {
+    const pastMissions = state?.pastMissions ?? [];
+    const currentMission = state?.mission ? missionSnapshot(state) : null;
+    const sessionProgress = currentMission ? { ...currentMission.progress } : { done: 0, total: 0 };
+    for (const { progress: archived } of pastMissions) {
+        sessionProgress.done += archived.done;
+        sessionProgress.total += archived.total;
+    }
     return {
-        pastMissions: state?.pastMissions ?? [],
-        currentMission: state?.mission ? missionSnapshot(state) : null,
+        pastMissions,
+        currentMission,
+        progress: sessionProgress,
+        activeStep: activeStep(state),
         requests: prompts.map(({ at, text }) => ({ at, text: promptText(text, MAX_PROMPT_CHARS) }))
             .filter(({ text }) => text),
     };

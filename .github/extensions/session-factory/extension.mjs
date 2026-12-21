@@ -325,7 +325,10 @@ async function startServer(getSession) {
                     return;
                 }
                 const state = ws ? await loadState(missionFilePath(ws)) : null;
-                sendJson(200, summarizeSession(state, live ? await sessionRequests(live) : []));
+                sendJson(200, {
+                    ...summarizeSession(state, live ? await sessionRequests(live) : []),
+                    settings: await loadSettings(),
+                });
                 return;
             }
             if (req.url?.startsWith("/state")) {

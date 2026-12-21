@@ -136,9 +136,20 @@ function graphView(s, detail = stepDetail, endLabel = 'Mission complete') {
   parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '">' + endLabel + (allDone ? ' ✓' : '') + '</div>');
   return '<div class="flow" role="list" aria-label="Session Flow graph">' + parts.join('') + '</div>';
 }
+function automaticTag(auto) {
+  return '<div class="auto-tag">Automatic mission flow: ' + (auto ? 'on' : 'off') + '</div>';
+}
+function progressSummary({ progress, activeStep, turn }) {
+  const { done, total } = progress;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const active = activeStep ? 'Step ' + activeStep.number + ': ' + esc(activeStep.title) : 'none';
+  return '<div><strong>' + done + '/' + total + '</strong> steps done</div>' +
+    '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
+    '<div class="muted">Active: ' + active + (turn?.state === 'running' ? ' · turn in progress' : '') + '</div>';
+}
 function render(s) {
-  const auto = !!(s.settings && s.settings.autoMissionFlow);
-  const tag = '<div class="auto-tag">Automatic mission flow: ' + (auto ? 'on' : 'off') + '</div>';
+  const auto = !!s.settings?.autoMissionFlow;
+  const tag = automaticTag(auto);
   if (!s.exists) {
     return '<h1>Session Flow</h1>' + tag + (auto
       ? '<p class="muted">Waiting for the first prompt. Copilot will draft the mission from this chat and keep the plan updated automatically.</p>'
@@ -151,17 +162,13 @@ function render(s) {
         : 'Drafted from this chat. Ask Copilot to plan the mission, or turn on automatic mission flow in settings (⚙).') + '</div>' +
       activityList(s);
   }
-  const pct = s.progress.total ? Math.round((s.progress.done / s.progress.total) * 100) : 0;
-  const active = s.activeStep ? 'Step ' + s.activeStep.number + ': ' + esc(s.activeStep.title) : 'none';
   const blocker = s.blocker
     ? '<div class="blocker"><strong>Blocked' + (s.blocker.step ? ' at step ' + s.blocker.step : '') + ':</strong> ' + esc(s.blocker.reason) + '</div>'
     : '';
   const turn = s.turn && s.turn.lastOutcome && s.turn.lastOutcome !== 'completed'
     ? '<div class="muted">Last turn: ' + esc(s.turn.lastOutcome) + '</div>' : '';
   return '<h1>Mission</h1>' + tag + '<p class="mission">' + esc(s.mission) + '</p>' +
-    '<div><strong>' + s.progress.done + '/' + s.progress.total + '</strong> steps done</div>' +
-    '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
-    '<div class="muted">Active: ' + active + (s.turn && s.turn.state === 'running' ? ' · turn in progress' : '') + '</div>' +
+    progressSummary(s) +
     turn + blocker + (view === 'graph' ? graphView(s) : listView(s)) + activityList(s);
 }
 function renderSession(s) {
@@ -187,7 +194,9 @@ function renderSession(s) {
   const history = s.requests.map((r) =>
     '<li><span class="muted">' + (r.at ? esc(new Date(r.at).toLocaleString()) + ' · ' : '') +
     '</span>' + esc(r.text) + '</li>').join('');
-  return '<h1>Full Session</h1>' +
+  return '<h1>Full Session</h1>' + automaticTag(s.settings.autoMissionFlow) +
+    (s.currentMission ? '<p class="mission">Current mission: ' + esc(s.currentMission.mission) + '</p>' : '') +
+    progressSummary(s) +
     (steps.length ? (view === 'graph' ? graphView(flow, detail, 'Latest mission') : listView(flow, detail))
       : '<p class="muted">No saved missions yet.</p>') +
     '<h1>Session requests</h1><p class="muted">Requests from the chat, including those without a saved plan.</p>' +
