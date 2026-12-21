@@ -55,6 +55,13 @@ function oneLine(text, max) {
     return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+// The app appends context blocks such as <canvas-context>…</canvas-context>
+// to submitted prompts; keep only what the user typed.
+function promptText(text, max) {
+    const typed = String(text ?? "").replace(/<([a-z][\w-]*)(\s[^>]*)?>[\s\S]*?<\/\1>/gi, " ");
+    return oneLine(typed, max);
+}
+
 function addActivity(state, kind, text, now) {
     state.activity.push({ at: now, kind, text });
     if (state.activity.length > MAX_ACTIVITY) {
@@ -204,10 +211,10 @@ export const MAX_DRAFT_PROMPTS = 5;
  * it into real steps via mission_flow_set_plan. Returns null without prompts.
  */
 export function createDraft(prompts, now = new Date().toISOString()) {
-    const clean = (prompts ?? []).map((p) => oneLine(p, MAX_PROMPT_CHARS)).filter(Boolean);
+    const clean = (prompts ?? []).map((p) => promptText(p, MAX_PROMPT_CHARS)).filter(Boolean);
     if (clean.length === 0) return null;
     const state = emptyState(now);
-    state.mission = oneLine(prompts.find((p) => oneLine(p, 1)), 200);
+    state.mission = promptText(prompts.find((p) => promptText(p, 1)), 200);
     state.draft = true;
     const earlier = clean.length - MAX_DRAFT_PROMPTS;
     addActivity(
@@ -229,7 +236,7 @@ export function needsPlan(state) {
 export function recordPrompt(prev, prompt, now = new Date().toISOString()) {
     const state = clone(prev);
     state.turn = { ...state.turn, state: "running", planChangedThisTurn: false };
-    addActivity(state, "prompt", oneLine(prompt, MAX_PROMPT_CHARS) || "(empty prompt)", now);
+    addActivity(state, "prompt", promptText(prompt, MAX_PROMPT_CHARS) || "(empty prompt)", now);
     state.updatedAt = now;
     return state;
 }

@@ -3,8 +3,8 @@
   "canvases": [
     {
       "id": "session-factory",
-      "displayName": "Mission Flow",
-      "description": "This session's mission flow: mission, ordered steps, active step, blocker, progress and a short activity trail, with a settings toggle for automatic mission flow.",
+      "displayName": "Session Flow",
+      "description": "This session's flow: mission, ordered steps, active step, blocker, progress and a short activity trail, as a list or graph, with a settings toggle for automatic mission flow.",
       "actions": [
         {
           "name": "get_mission_flow",

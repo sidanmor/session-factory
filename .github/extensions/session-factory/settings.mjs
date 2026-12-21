@@ -6,7 +6,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-export const DEFAULT_SETTINGS = Object.freeze({ autoMissionFlow: true });
+export const VIEWS = Object.freeze(["list", "graph"]);
+export const DEFAULT_SETTINGS = Object.freeze({ autoMissionFlow: true, view: "list" });
 
 export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(homedir(), ".copilot")) {
     return join(copilotHome, "extensions", "session-factory", "artifacts", "settings.json");
@@ -15,6 +16,7 @@ export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(
 export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     const out = { ...base };
     if (raw && typeof raw.autoMissionFlow === "boolean") out.autoMissionFlow = raw.autoMissionFlow;
+    if (raw && VIEWS.includes(raw.view)) out.view = raw.view;
     return out;
 }
 

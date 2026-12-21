@@ -113,6 +113,12 @@ test("prompt activity is a short single-line excerpt, and the trail is capped", 
     assert.equal(s.activity.length, MAX_ACTIVITY);
 });
 
+test("prompt activity drops app-appended context blocks", () => {
+    const s = recordPrompt(plan(), 'Rename it\n<canvas-context>\n- name="x" url="http://127.0.0.1:1/"\n</canvas-context>');
+    assert.equal(s.activity.at(-1).text, "Rename it");
+    assert.equal(createDraft(["Build it <canvas-context a=\"1\">junk</canvas-context>"]).mission, "Build it");
+});
+
 test("contextReminder is absent without a mission", () => {
     assert.equal(contextReminder(null), undefined);
     assert.match(contextReminder(plan()), /Progress: 0\/3/);
@@ -171,10 +177,12 @@ test("settings default to automatic mission flow and persist changes", async () 
     try {
         const file = settingsFilePath(dir);
         assert.ok(file.startsWith(join(dir, "extensions", "session-factory", "artifacts")));
-        assert.deepEqual(await loadSettings(file), { autoMissionFlow: true });
-        assert.deepEqual(await saveSettings({ autoMissionFlow: false }, file), { autoMissionFlow: false });
-        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false });
-        assert.deepEqual(await saveSettings({ autoMissionFlow: "yes" }, file), { autoMissionFlow: false });
+        assert.deepEqual(await loadSettings(file), { autoMissionFlow: true, view: "list" });
+        assert.deepEqual(await saveSettings({ autoMissionFlow: false }, file), { autoMissionFlow: false, view: "list" });
+        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false, view: "list" });
+        assert.deepEqual(await saveSettings({ autoMissionFlow: "yes" }, file), { autoMissionFlow: false, view: "list" });
+        assert.deepEqual(await saveSettings({ view: "graph" }, file), { autoMissionFlow: false, view: "graph" });
+        assert.deepEqual(await saveSettings({ view: "tree" }, file), { autoMissionFlow: false, view: "graph" });
     } finally {
         await rm(dir, { recursive: true, force: true });
     }

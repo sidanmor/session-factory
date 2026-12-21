@@ -1,18 +1,18 @@
 // Canvas page. The server serves this shell plus a JSON snapshot at ./state;
-// the page polls the snapshot and renders it. The only control is the
-// settings button (top right), which toggles automatic mission flow through
-// a token-protected POST to ./settings. The mission flow itself is read-only.
+// the page polls the snapshot and renders it as a list or a graph flow. The
+// toolbar (top right) switches views and opens settings; both save through a
+// token-protected POST to ./settings. The mission flow itself is read-only.
 
 export function renderPage(token) {
     return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
-<title>Mission flow</title>
+<title>Session Flow</title>
 <style>
   :root { color-scheme: light dark; --muted: var(--text-color-muted, #8b949e); --ok: #2da44e; --active: #0969da; --blocked: #cf222e;
           --bg: var(--background-color-default, Canvas); --border: var(--border-color-default, rgba(127,127,127,.35)); }
-  body { font: 14px/1.45 var(--font-sans, system-ui, sans-serif); margin: 0; padding: 16px 20px; background: var(--bg); color: var(--text-color-default, CanvasText); }
+  body { font: 14px/1.45 var(--font-sans, system-ui, sans-serif); margin: 0; padding: 0 20px 16px; background: var(--bg); color: var(--text-color-default, CanvasText); }
   h1 { font-size: 16px; margin: 0 0 4px; }
   .mission { font-size: 15px; margin: 0 0 12px; }
   .bar { height: 8px; border-radius: 4px; background: rgba(127,127,127,.25); overflow: hidden; margin: 4px 0 2px; }
@@ -31,47 +31,105 @@ export function renderPage(token) {
   .activity { font-size: 12px; margin: 0; padding-left: 0; list-style: none; }
   .activity li { padding: 2px 0; display: block; }
   .kind { display: inline-block; width: 52px; color: var(--muted); }
-  #root { padding-right: 36px; }
-  .gear { position: fixed; top: 10px; right: 12px; width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--border);
-          background: var(--bg); color: inherit; cursor: pointer; font-size: 16px; line-height: 1; z-index: 2; }
+  .auto-tag { font-size: 11px; color: var(--muted); }
+
+  /* Toolbar: view switch + settings, pinned top right. */
+  .toolbar { position: sticky; top: 0; z-index: 2; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 0 8px; background: var(--bg); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; background: transparent; color: inherit; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button[aria-pressed="true"] { background: var(--active); color: var(--color-white, #fff); }
+  .gear { width: 30px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: inherit; cursor: pointer; font-size: 16px; line-height: 1; }
   .gear:hover, .gear[aria-expanded="true"] { border-color: var(--active); }
-  .gear:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); }
-  .panel { position: fixed; top: 46px; right: 12px; width: 260px; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
-           background: var(--bg); box-shadow: 0 6px 20px rgba(0,0,0,.2); z-index: 2; }
+  .seg button:focus-visible, .gear:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); outline-offset: 1px; }
+  .panel { position: absolute; top: 44px; right: 0; width: 260px; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
+           background: var(--bg); box-shadow: 0 6px 20px rgba(0,0,0,.2); }
   .panel[hidden] { display: none; }
   .panel h2 { font-size: 13px; margin: 0 0 8px; }
   .row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
   .row input { margin-top: 3px; }
-  .auto-tag { font-size: 11px; color: var(--muted); }
+
+  /* Graph flow view: start node -> one node per step -> end node. */
+  .flow { display: flex; flex-direction: column; align-items: center; margin: 14px 0 18px; }
+  .node { width: min(100%, 360px); box-sizing: border-box; border: 2px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--bg); }
+  .node .nhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 2px; }
+  .node .num { font-size: 11px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+  .node .ntitle { font-weight: 600; }
+  .node.done { border-color: var(--ok); }
+  .node.done .ntitle { color: var(--muted); }
+  .node.active { border-color: var(--active); box-shadow: 0 0 0 4px color-mix(in srgb, var(--active) 22%, transparent); }
+  .node.blocked { border-color: var(--blocked); box-shadow: 0 0 0 4px color-mix(in srgb, var(--blocked) 18%, transparent); }
+  .node.terminal { width: auto; min-width: 140px; border-radius: 999px; text-align: center; padding: 6px 16px; font-size: 12px; font-weight: 600; }
+  .node.terminal.done { color: var(--ok); }
+  .edge { position: relative; width: 2px; height: 28px; background: var(--border); }
+  .edge::after { content: ""; position: absolute; bottom: -1px; left: 50%; transform: translateX(-50%);
+                 border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--border); }
+  .edge.done { background: var(--ok); } .edge.done::after { border-top-color: var(--ok); }
+  .edge.todo { background: repeating-linear-gradient(to bottom, var(--border) 0 4px, transparent 4px 8px); }
+  @media (prefers-reduced-motion: no-preference) {
+    .node.active { animation: pulse 2s ease-in-out infinite; }
+    @keyframes pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--active) 10%, transparent); } }
+  }
 </style>
 </head>
 <body>
-<button class="gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>
-<div class="panel" id="panel" hidden role="dialog" aria-label="Session Factory settings">
-  <h2>Session Factory settings</h2>
-  <label class="row">
-    <input type="checkbox" id="auto" />
-    <span>Automatic mission flow
-      <div class="muted">Open this canvas in every session, draft the mission from the chat, and have Copilot keep the plan updated on every prompt and answer.</div>
-    </span>
-  </label>
-  <div class="muted" id="settings-status" aria-live="polite"></div>
+<div class="toolbar">
+  <div class="seg" role="group" aria-label="Session Flow view">
+    <button type="button" id="view-list" data-view="list" aria-pressed="true">List</button>
+    <button type="button" id="view-graph" data-view="graph" aria-pressed="false">Graph</button>
+  </div>
+  <button class="gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>
+  <div class="panel" id="panel" hidden role="dialog" aria-label="Session Factory settings">
+    <h2>Session Factory settings</h2>
+    <label class="row">
+      <input type="checkbox" id="auto" />
+      <span>Automatic mission flow
+        <div class="muted">Open this canvas in every session, draft the mission from the chat, and have Copilot keep the plan updated on every prompt and answer.</div>
+      </span>
+    </label>
+    <div class="muted" id="settings-status" aria-live="polite"></div>
+  </div>
 </div>
-<div id="root"><p class="muted">Loading mission flow…</p></div>
+<div id="root"><p class="muted">Loading session flow…</p></div>
 <script>
 const TOKEN = ${JSON.stringify(token ?? "")};
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const time = (iso) => { try { return new Date(iso).toLocaleTimeString(); } catch { return ""; } };
+let view = 'list';
 function activityList(s) {
   const items = (s.activity || []).slice(-12).reverse().map((a) =>
     '<li><span class="muted">' + esc(time(a.at)) + '</span> <span class="kind">' + esc(a.kind) + '</span>' + esc(a.text) + '</li>').join('');
   return '<h1>Activity</h1><ul class="activity">' + (items || '<li class="muted">No activity yet.</li>') + '</ul>';
 }
+function stepDetail(st) {
+  return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
+    (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '');
+}
+function listView(s) {
+  return '<ol>' + s.steps.map((st) =>
+    '<li class="' + esc(st.status) + '"><span class="muted">' + st.number + '.</span>' +
+    '<div style="flex:1"><div class="title">' + esc(st.title) + '</div>' + stepDetail(st) +
+    '</div><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></li>').join('') + '</ol>';
+}
+function graphView(s) {
+  const allDone = s.progress.total > 0 && s.progress.done === s.progress.total;
+  const parts = ['<div class="node terminal done" aria-label="Start">Start</div>'];
+  s.steps.forEach((st, i) => {
+    const reached = i === 0 || s.steps[i - 1].status === 'done';
+    parts.push('<div class="edge ' + (reached ? 'done' : 'todo') + '" aria-hidden="true"></div>');
+    parts.push('<div class="node ' + esc(st.status) + '" role="listitem" aria-label="Step ' + st.number + ', ' + esc(st.status) + ': ' + esc(st.title) + '">' +
+      '<div class="nhead"><span class="num">STEP ' + st.number + '</span><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></div>' +
+      '<div class="ntitle">' + esc(st.title) + '</div>' + stepDetail(st) + '</div>');
+  });
+  parts.push('<div class="edge ' + (allDone ? 'done' : 'todo') + '" aria-hidden="true"></div>');
+  parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '" aria-label="Mission complete">' + (allDone ? 'Mission complete ✓' : 'Mission complete') + '</div>');
+  return '<div class="flow" role="list" aria-label="Session Flow graph">' + parts.join('') + '</div>';
+}
 function render(s) {
   const auto = !!(s.settings && s.settings.autoMissionFlow);
   const tag = '<div class="auto-tag">Automatic mission flow: ' + (auto ? 'on' : 'off') + '</div>';
   if (!s.exists) {
-    return '<h1>Mission flow</h1>' + tag + (auto
+    return '<h1>Session Flow</h1>' + tag + (auto
       ? '<p class="muted">Waiting for the first prompt. Copilot will draft the mission from this chat and keep the plan updated automatically.</p>'
       : '<p class="muted">No mission yet. Ask Copilot to plan the session\\'s mission, or turn on automatic mission flow in settings (⚙).</p>');
   }
@@ -84,12 +142,6 @@ function render(s) {
   }
   const pct = s.progress.total ? Math.round((s.progress.done / s.progress.total) * 100) : 0;
   const active = s.activeStep ? 'Step ' + s.activeStep.number + ': ' + esc(s.activeStep.title) : 'none';
-  const steps = s.steps.map((st) =>
-    '<li class="' + esc(st.status) + '"><span class="muted">' + st.number + '.</span>' +
-    '<div style="flex:1"><div class="title">' + esc(st.title) + '</div>' +
-    (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
-    (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '') +
-    '</div><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></li>').join('');
   const blocker = s.blocker
     ? '<div class="blocker"><strong>Blocked' + (s.blocker.step ? ' at step ' + s.blocker.step : '') + ':</strong> ' + esc(s.blocker.reason) + '</div>'
     : '';
@@ -99,13 +151,35 @@ function render(s) {
     '<div><strong>' + s.progress.done + '/' + s.progress.total + '</strong> steps done</div>' +
     '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
     '<div class="muted">Active: ' + active + (s.turn && s.turn.state === 'running' ? ' · turn in progress' : '') + '</div>' +
-    turn + blocker + '<ol>' + steps + '</ol>' + activityList(s);
+    turn + blocker + (view === 'graph' ? graphView(s) : listView(s)) + activityList(s);
 }
 const gear = document.getElementById('gear');
 const panel = document.getElementById('panel');
 const autoBox = document.getElementById('auto');
 const status = document.getElementById('settings-status');
+const viewButtons = Array.from(document.querySelectorAll('[data-view]'));
 let saving = false;
+let lastState = null;
+async function postSettings(patch) {
+  const res = await fetch('./settings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Factory-Token': TOKEN },
+    body: JSON.stringify(patch) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+function paint() { if (lastState) document.getElementById('root').innerHTML = render(lastState); }
+function setView(next) {
+  view = next === 'graph' ? 'graph' : 'list';
+  viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
+}
+viewButtons.forEach((b) => b.addEventListener('click', async () => {
+  const previous = view;
+  if (b.dataset.view === previous) return;
+  setView(b.dataset.view); paint();
+  saving = true;
+  try { await postSettings({ view }); }
+  catch (e) { setView(previous); paint(); }
+  finally { saving = false; }
+}));
 function setPanel(open) { panel.hidden = !open; gear.setAttribute('aria-expanded', String(open)); if (open) autoBox.focus(); }
 gear.addEventListener('click', (e) => { e.stopPropagation(); setPanel(panel.hidden); });
 panel.addEventListener('click', (e) => e.stopPropagation());
@@ -114,10 +188,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.h
 autoBox.addEventListener('change', async () => {
   saving = true; autoBox.disabled = true; status.textContent = 'Saving…';
   try {
-    const res = await fetch('./settings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Factory-Token': TOKEN },
-      body: JSON.stringify({ autoMissionFlow: autoBox.checked }) });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const saved = await res.json();
+    const saved = await postSettings({ autoMissionFlow: autoBox.checked });
     autoBox.checked = !!saved.autoMissionFlow;
     status.textContent = 'Saved. Applies to all sessions.';
     last = ''; tick();
@@ -133,9 +204,12 @@ async function tick() {
     const text = await res.text();
     if (text !== last) {
       last = text;
-      const s = JSON.parse(text);
-      if (!saving && s.settings) autoBox.checked = !!s.settings.autoMissionFlow;
-      document.getElementById('root').innerHTML = render(s);
+      lastState = JSON.parse(text);
+      if (!saving && lastState.settings) {
+        autoBox.checked = !!lastState.settings.autoMissionFlow;
+        setView(lastState.settings.view);
+      }
+      paint();
     }
   } catch (e) { /* extension may be reloading; keep last render */ }
 }

@@ -40,7 +40,7 @@ import {
     summarize,
     updateStep,
 } from "./store.mjs";
-import { loadSettings, saveSettings } from "./settings.mjs";
+import { VIEWS, loadSettings, saveSettings } from "./settings.mjs";
 import { renderPage } from "./canvas-page.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
@@ -247,7 +247,7 @@ async function autoOpenCanvas(s) {
         if (openCanvases.some((c) => c.canvasId === declaration.id)) return;
         await s.rpc.canvas.open({ canvasId: declaration.id, instanceId: CANVAS_INSTANCE_ID });
     } catch (err) {
-        await s.log(`session-factory: could not open the Mission Flow canvas: ${err.message}`, { level: "warning" });
+        await s.log(`session-factory: could not open the Session Flow canvas: ${err.message}`, { level: "warning" });
     }
 }
 
@@ -318,12 +318,27 @@ async function startServer(getSession) {
                     return;
                 }
                 const body = await readJsonBody(req);
-                if (typeof body.autoMissionFlow !== "boolean") {
-                    sendJson(400, { error: "autoMissionFlow must be a boolean" });
+                const patch = {};
+                if ("autoMissionFlow" in body) {
+                    if (typeof body.autoMissionFlow !== "boolean") {
+                        sendJson(400, { error: "autoMissionFlow must be a boolean" });
+                        return;
+                    }
+                    patch.autoMissionFlow = body.autoMissionFlow;
+                }
+                if ("view" in body) {
+                    if (!VIEWS.includes(body.view)) {
+                        sendJson(400, { error: `view must be one of ${VIEWS.join(", ")}` });
+                        return;
+                    }
+                    patch.view = body.view;
+                }
+                if (Object.keys(patch).length === 0) {
+                    sendJson(400, { error: "no supported setting in request" });
                     return;
                 }
-                const next = await saveSettings({ autoMissionFlow: body.autoMissionFlow });
-                if (next.autoMissionFlow && live) {
+                const next = await saveSettings(patch);
+                if (patch.autoMissionFlow && live) {
                     ensureDraft(live).catch((err) =>
                         live.log(`session-factory: could not create the mission draft: ${err.message}`, { level: "warning" }),
                     );

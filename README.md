@@ -2,7 +2,7 @@
 
 A project-scoped GitHub Copilot extension that gives each Copilot session a persistent
 **mission flow**: one linear checklist (mission, ordered steps, active step, blocker, progress)
-plus a short activity trail, shown in a **Mission Flow** canvas. With automatic mission flow (on by
+plus a short activity trail, shown in a **Session Flow** canvas. With automatic mission flow (on by
 default) it appears in every session and Copilot keeps it updated on each prompt and answer.
 
 ## What's here
@@ -12,8 +12,8 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/extension.mjs` | Extension entry (scaffolded with `extensions_manage scaffold kind=canvas`): tools, hook, session-event observers, canvas. |
 | `.github/extensions/session-factory/extension.json` | Canvas declaration (`session-factory`) and its read-only `get_mission_flow` action. |
 | `.github/extensions/session-factory/store.mjs` | Pure state transitions and JSON persistence. |
-| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, on by default). |
-| `.github/extensions/session-factory/canvas-page.mjs` | Canvas page: mission flow view plus the ⚙ settings button. |
+| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, on by default; list or graph view). |
+| `.github/extensions/session-factory/canvas-page.mjs` | Canvas page: list and graph flow views, view switch and ⚙ settings button. |
 | `.github/extensions/session-factory/test/` | `node:test` suite for the state and settings logic. |
 | `.github/skills/mission-flow/SKILL.md` | Skill telling the agent how to read/update the plan each turn. |
 
@@ -32,8 +32,10 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   turn-end entry: `completed`, `interrupted` or `error`, whether the plan changed, and whether
   the active step was left incomplete. Turn ends **never** change step status.
 - **Canvas.** A loopback HTTP server per canvas instance serves the page and a JSON snapshot that
-  the page polls every 1.5 s. The mission flow is read-only; the only control is the ⚙ settings
-  button (top right), which saves through a per-server-token POST.
+  the page polls every 1.5 s. The mission flow is read-only. The toolbar (top right) has a
+  **List / Graph** switch — List shows the checklist, Graph shows a flow from Start through each
+  step to Mission complete, with arrows colored by progress — and the ⚙ settings button. Both
+  save through a per-server-token POST; the chosen view is remembered for all sessions.
 
 Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to show mission progress.
 

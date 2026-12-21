@@ -1,6 +1,6 @@
 ---
 name: mission-flow
-description: Keep this session's Session Factory mission flow (a persistent, linear checklist shown in the Mission Flow canvas) in sync with real progress. Use when the user states a multi-step goal for the session, when a "[Session Factory mission flow]" reminder appears in context, or when asked about mission/plan progress.
+description: Keep this session's Session Factory mission flow (a persistent, linear checklist shown in the Session Flow canvas) in sync with real progress. Use when the user states a multi-step goal for the session, when a "[Session Factory mission flow]" reminder appears in context, or when asked about mission/plan progress.
 ---
 
 # Mission flow
@@ -8,7 +8,7 @@ description: Keep this session's Session Factory mission flow (a persistent, lin
 The `session-factory` project extension (`.github/extensions/session-factory/`) stores one
 linear checklist per Copilot session in the session workspace
 (`<session workspace>/files/session-factory/mission-flow.json`) and shows it, read-only, in the
-**Mission Flow** canvas (`canvasId: session-factory`).
+**Session Flow** canvas (`canvasId: session-factory`).
 
 Tools:
 
