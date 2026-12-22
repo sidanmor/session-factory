@@ -105,8 +105,8 @@ export function renderPage(token) {
   .card.current { border-color: var(--active); }
   .card .chead { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
   .card .cname { font-weight: 600; }
-  .card.current { cursor: default; }
-  .open-link { color: var(--active); }
+  .card { user-select: text; }
+  .open-btn { margin-left: 6px; }
 
   /* Drawer and dialogs */
   .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 92vw); z-index: 5; background: var(--bg); border-left: 1px solid var(--border);
@@ -367,9 +367,11 @@ function renderDashboard(d) {
     const flags = [x.current ? '<span class="badge active">this session</span>' : '', x.draft ? '<span class="badge draft">draft</span>' : '',
       x.stalled ? '<span class="badge stalled">stalled</span>' : '', x.blocker ? '<span class="badge blocked">blocked</span>' : '',
       x.turn === 'running' ? '<span class="badge active">running</span>' : ''].join(' ');
-    return '<div class="card clickable' + (x.current ? ' current' : '') + '" tabindex="0" role="button" data-open-session="' + esc(x.id) +
-      '" aria-label="Open session ' + esc(x.name || x.mission) + '"><div class="chead"><span class="cname">' + esc(x.name || 'Untitled session') +
-      '</span><span class="muted">' + esc(stamp(x.updatedAt)) + (x.current ? '' : ' · <span class="open-link">Open ↗</span>') + '</span></div>' +
+    return '<div class="card' + (x.current ? ' current' : '') + '"><div class="chead"><span class="cname">' + esc(x.name || 'Untitled session') +
+      '</span><span class="muted">' + esc(stamp(x.updatedAt)) + ' ' + (x.current
+        ? '<span class="badge active">you are here</span>'
+        : '<button type="button" class="btn open-btn" data-open-session="' + esc(x.id) + '" aria-label="Open session ' + esc(x.name || x.mission) + '">Open ↗</button>') +
+      '</span></div>' +
       '<div class="detail" title="' + esc(x.id) + '">' + esc(x.mission) + '</div>' +
       '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
       '<div class="meta"><span>' + x.progress.done + '/' + x.progress.total + ' steps</span>' +
@@ -453,12 +455,19 @@ async function refreshDashboard(force = false) {
   if (!force && Date.now() - dashboardAt < 15000) return;
   dashboardAt = Date.now();
   try {
-    dashboard = await api('./dashboard' + (force ? '?force=1' : ''));
+    const next = await api('./dashboard' + (force ? '?force=1' : ''));
     dashboardError = '';
+    const changed = !dashboard || JSON.stringify(next.sessions) !== JSON.stringify(dashboard.sessions);
+    dashboard = next;
+    if (!force && !changed) return;
   } catch (e) {
     dashboardError = 'Could not scan sessions: ' + e.message;
   }
-  if (scope === 'dashboard') paint();
+  if (scope === 'dashboard' && !(force === false && hasSelectionIn(root))) paint();
+}
+function hasSelectionIn(el) {
+  const sel = window.getSelection();
+  return !!sel && !sel.isCollapsed && el.contains(sel.anchorNode);
 }
 function setView(next) {
   view = ['graph', 'timeline'].includes(next) ? next : 'list';
@@ -601,8 +610,8 @@ function handleActivate(target) {
   if (askBtn) { ask(askBtn.dataset.ask, askBtn.dataset.askStep, askBtn); return true; }
   if (target.closest('[data-open-templates]')) { openTemplates(); return true; }
   if (target.closest('[data-rescan]')) { refreshDashboard(true); return true; }
-  const card = target.closest('[data-open-session]');
-  if (card) { openSession(card); return true; }
+  const openBtn = target.closest('button[data-open-session]');
+  if (openBtn) { openSession(openBtn); return true; }
   if (target.closest('summary')) return false;
   const stepEl = target.closest('[data-step]');
   if (stepEl && root.contains(stepEl)) {
@@ -614,18 +623,18 @@ function handleActivate(target) {
 }
 root.addEventListener('click', (e) => { if (handleActivate(e.target)) e.stopPropagation(); });
 root.addEventListener('keydown', (e) => {
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-step], [data-open-session]')) { e.preventDefault(); handleActivate(e.target); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-step]')) { e.preventDefault(); handleActivate(e.target); }
 });
-async function openSession(card) {
-  if (card.classList.contains('current')) return;
-  const label = card.querySelector('.open-link');
-  if (label) label.textContent = 'Opening…';
+async function openSession(button) {
+  if (button.disabled) return;
+  button.disabled = true; button.textContent = 'Opening…';
   try {
-    await api('./open-session', { method: 'POST', body: JSON.stringify({ id: card.dataset.openSession }) });
-    if (label) label.textContent = 'Open ↗';
+    await api('./open-session', { method: 'POST', body: JSON.stringify({ id: button.dataset.openSession }) });
+    button.textContent = 'Opened ✓';
   } catch (e) {
-    if (label) label.textContent = 'Could not open: ' + e.message;
+    button.textContent = 'Could not open: ' + e.message;
   }
+  setTimeout(() => { button.disabled = false; button.textContent = 'Open ↗'; }, 2500);
 }
 drawerControls.addEventListener('click', (e) => { const b = e.target.closest('[data-ask]'); if (b) ask(b.dataset.ask, b.dataset.askStep, b); });
 
@@ -798,7 +807,7 @@ setInterval(tick, 1500);
 setInterval(refreshSession, 1500);
 setInterval(() => refreshDashboard(false), 5000);
 // Keep "so far" durations fresh while nothing else changes.
-setInterval(() => { if (view === 'timeline' || selected) paint(); }, 30000);
+setInterval(() => { if (scope !== 'dashboard' && (view === 'timeline' || selected) && !hasSelectionIn(document.body)) paint(); }, 30000);
 </script>
 </body>
 </html>`;

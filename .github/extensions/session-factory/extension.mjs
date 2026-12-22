@@ -22,9 +22,9 @@
 //   canvas-page.mjs  HTML page rendered by the canvas
 //   test/            node:test suite
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { joinSession, createCanvas } from "@microsoft/copilot-sdk/extension";
@@ -305,13 +305,28 @@ function trackTurnEnd(outcome, detail) {
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sessionAppUrl = (id) => `ghapp://sessions/${id}`;
 
-// The canvas iframe can't open custom URL schemes, so ask the OS to open the
-// deep link; the GitHub Copilot app handles ghapp:// and switches to the session.
-function openSessionInApp(id) {
+// The canvas iframe can't open custom URL schemes, so open the deep link from
+// the extension. On Windows, launch the app's registered ghapp:// handler
+// directly (looked up once) to skip the Explorer/shell hop; fall back to the shell.
+let ghappHandler; // Promise<string | null>
+function windowsGhappHandler() {
+    ghappHandler ??= new Promise((resolve) => {
+        execFile("reg", ["query", "HKCU\\Software\\Classes\\ghapp\\shell\\open\\command", "/ve"], { windowsHide: true }, (err, stdout) => {
+            const exe = !err && String(stdout).match(/"([^"]+\.exe)"/i)?.[1];
+            resolve(exe || null);
+        });
+    });
+    return ghappHandler;
+}
+async function openSessionInApp(id) {
     const target = sessionAppUrl(id);
-    const [cmd, args] = process.platform === "win32" ? ["explorer.exe", [target]]
-        : process.platform === "darwin" ? ["open", [target]]
-        : ["xdg-open", [target]];
+    let cmd, args;
+    if (process.platform === "win32") {
+        const exe = await windowsGhappHandler();
+        [cmd, args] = exe ? [exe, [target]] : ["explorer.exe", [target]];
+    } else {
+        [cmd, args] = process.platform === "darwin" ? ["open", [target]] : ["xdg-open", [target]];
+    }
     return new Promise((resolve, reject) => {
         const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
         child.once("error", reject);
@@ -447,8 +462,12 @@ async function startServer(getSession) {
             if (url.pathname === "/open-session" && req.method === "POST") {
                 const { id } = await readJsonBody(req);
                 if (!SESSION_ID_RE.test(String(id ?? "")) || !ws) return sendJson(400, { error: "Invalid session id." });
-                const { sessions } = await scanSessions(dirname(ws), { currentSessionId: live?.sessionId });
-                if (!sessions.some((s) => s.id === id)) return sendJson(404, { error: "Unknown session." });
+                // Only sessions with a mission flow (the ones the dashboard lists) can be opened.
+                try {
+                    await stat(missionFilePath(join(dirname(ws), id)));
+                } catch {
+                    return sendJson(404, { error: "Unknown session." });
+                }
                 await openSessionInApp(id);
                 sendJson(200, { opened: true, url: sessionAppUrl(id) });
                 return;
@@ -631,3 +650,5 @@ session.on("assistant.message", (event) => {
 // Automatic mode: draft a mission from existing prompts and show the canvas
 // in every session, new or resumed. Not awaited so startup is never delayed.
 startAutomatic(session).catch(() => {});
+// Resolve the ghapp:// handler ahead of the first Open click.
+if (process.platform === "win32") windowsGhappHandler();
