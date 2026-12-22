@@ -86,6 +86,25 @@ export function renderPage(token) {
                  border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--border); }
   .edge.done { background: var(--ok); } .edge.done::after { border-top-color: var(--ok); }
   .edge.todo { background: repeating-linear-gradient(to bottom, var(--border) 0 4px, transparent 4px 8px); }
+  .catalog-picker { display: grid; gap: 6px; max-height: 38vh; overflow: auto; margin: 8px 0; }
+  .catalog-option { display: flex; gap: 9px; align-items: flex-start; padding: 8px; border: 1px solid var(--border); border-radius: 7px; cursor: pointer; }
+  .catalog-option:has(input:checked) { border-color: var(--active); background: color-mix(in srgb, var(--active) 6%, transparent); }
+  .catalog-option input { margin-top: 4px; }
+  .catalog-option span { display: grid; gap: 2px; }
+  .catalog-option small { color: var(--muted); font-size: 11px; }
+  .configured-flow { display: flex; flex-direction: column; align-items: center; margin: 10px 0; }
+  .wf-node { width: min(100%, 440px); box-sizing: border-box; border: 2px solid var(--border); border-radius: 9px; padding: 7px 10px; }
+  .wf-node.active { border-color: var(--active); } .wf-node.done { border-color: var(--ok); }
+  .wf-node.blocked { border-color: var(--blocked); } .wf-node.awaiting { border-color: var(--warn); }
+  .wf-edge { height: 22px; border-left: 2px solid var(--border); position: relative; }
+  .wf-edge::after { content: ""; position: absolute; bottom: -1px; left: -5px; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid var(--border); }
+  .wf-edge.done { border-left-color: var(--ok); } .wf-edge.done::after { border-top-color: var(--ok); }
+  .wf-head { display: flex; justify-content: space-between; gap: 8px; }
+  .retry-paths { width: min(100%, 440px); margin-top: 8px; border-left: 2px dashed var(--warn); padding-left: 10px; }
+  .retry-path { display: flex; align-items: flex-start; gap: 6px; padding: 3px 0; font-size: 11px; }
+  .retry-arrow { color: var(--warn); font-size: 17px; line-height: 1; }
+  .retry-path.failed { font-weight: 600; }
+  .approval-box { border-left: 3px solid var(--warn); padding: 8px 10px; margin: 8px 0; }
   @media (prefers-reduced-motion: no-preference) {
     .node.active { animation: pulse 2s ease-in-out infinite; }
     @keyframes pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--active) 10%, transparent); } }
@@ -306,6 +325,35 @@ function graphView(s, detail = stepDetail, endLabel = 'Mission complete', missio
   parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '">' + endLabel + (allDone ? ' ✓' : '') + '</div>');
   return '<div class="flow" aria-label="Session Flow graph">' + parts.join('') + '</div>';
 }
+function configuredGraph(stages, currentStageId = null, retryHistory = []) {
+  if (!stages?.length) return '<p class="muted">Select stages to preview the flow.</p>';
+  const byId = new Map(stages.map((stage) => [stage.id, stage]));
+  const parts = ['<div class="node terminal done">Start</div>'];
+  stages.forEach((stage, index) => {
+    const status = stage.manualApproval && stage.dispatchState === 'approval' ? 'awaiting' : (stage.status || 'pending');
+    const edgeDone = index === 0 || stages[index - 1].status === 'done';
+    const failures = (retryHistory || []).filter((entry) => entry.fromStageId === stage.id).length;
+    parts.push('<div class="wf-edge' + (edgeDone ? ' done' : '') + '" aria-hidden="true"></div>');
+    parts.push('<div class="wf-node ' + esc(status) + '">' +
+      '<div class="wf-head"><strong>' + esc(stage.title) + '</strong><span class="badge ' + esc(status === 'awaiting' ? 'pending' : status) + '">' +
+      esc(status === 'awaiting' ? 'awaiting approval' : status) + '</span></div>' +
+      (stage.summary ? '<div class="detail">' + esc(stage.summary) + '</div>' : '') +
+      (stage.id === currentStageId ? '<div class="detail">Current attempt ' + Number(stage.attempt || 0) + '</div>' : '') +
+      (failures ? '<div class="detail">Failed ' + failures + ' time' + (failures === 1 ? '' : 's') + '; retry path active.</div>' : '') +
+      '</div>');
+  });
+  parts.push('<div class="wf-edge" aria-hidden="true"></div><div class="node terminal">End</div>');
+  const routes = stages.filter((stage) => stage.retryTargetId && byId.has(stage.retryTargetId)).map((stage) => {
+    const target = byId.get(stage.retryTargetId);
+    const failures = (retryHistory || []).filter((entry) => entry.fromStageId === stage.id);
+    return '<div class="retry-path' + (failures.length ? ' failed' : '') + '"><span class="retry-arrow" aria-hidden="true">↶</span>' +
+      '<span>On failure, <strong>' + esc(stage.title) + '</strong> returns to <strong>' + esc(target.title) + '</strong>' +
+      (target.manualApproval ? ' after user approval' : '') + (failures.length ? ' · ' + failures.length + ' retry' + (failures.length === 1 ? '' : 'ies') + ' recorded' : '') +
+      '</span></div>';
+  }).join('');
+  return '<div class="configured-flow" aria-label="Configured session flow graph">' + parts.join('') +
+    (routes ? '<div class="retry-paths"><strong class="detail">Failure and retry routes</strong>' + routes + '</div>' : '') + '</div>';
+}
 // rows: [{ number, title, status, start, end, mission? }]
 function timelineView(rows, emptyText) {
   const started = rows.filter((r) => r.start);
@@ -381,6 +429,11 @@ function runPanel(run) {
       ? '<button class="btn primary" data-run-action="resume">Resume / retry current stage</button>' +
         '<button class="btn" data-run-edit>Edit flow</button>' +
         '<button class="btn danger" data-run-action="stop">Stop</button>'
+      : run.status === 'awaiting_approval'
+        ? '<button class="btn primary" data-run-action="approve">' +
+          (run.pendingApproval?.kind === 'production-retry' ? 'Approve production retry' : 'Approve production deployment') + '</button>' +
+          (run.pendingApproval?.kind === 'production-retry' ? ' <button class="btn" data-run-action="rollback">Record rollback</button>' : '') +
+          ' <button class="btn danger" data-run-action="stop">Stop</button>'
       : '';
   const suggestion = run.suggestion
     ? '<div class="notice"><strong>Suggested flow edit</strong><div class="detail">The agent proposed ' + run.suggestion.stages.length +
@@ -392,10 +445,17 @@ function runPanel(run) {
   return '<section class="card"><h2>' + esc(run.configurationName) + ' · run ' + esc(run.status) +
     ' · revision ' + run.revision + '</h2>' +
     (run.pauseReason ? '<div class="blocker">' + esc(run.pauseReason) + '</div>' : '') +
+    (run.status === 'awaiting_approval' ? '<div class="approval-box"><strong>Production approval required.</strong> ' +
+      (run.pendingApproval?.kind === 'production-retry'
+        ? 'Validation failed. Approve a retry only after reviewing the failure, or record a completed rollback.'
+        : 'The selected flow is waiting for explicit approval before deploying to production.') + '</div>' : '') +
+    (run.resolution?.outcome === 'rolled_back' ? '<div class="notice"><strong>Rollback recorded.</strong> ' + esc(run.resolution.evidence) + '</div>' : '') +
     (run.restartRequested ? '<div class="notice">Restart queued; the current attempt will be discarded when its turn ends.</div>' : '') +
     (['running', 'paused'].includes(run.status) ? '<div class="muted">Stopping prevents later stages from being dispatched; it does not cancel an agent turn already in progress.</div>' : '') +
+    '<h3>Flow graph</h3>' + configuredGraph(run.stages, run.currentStageId, run.retryHistory) +
     '<ol>' + run.stages.map((stage) => '<li><strong>' + esc(stage.title) + '</strong> — ' + esc(stage.status) +
       (stage.evidence ? '<div class="detail">Evidence: ' + esc(stage.evidence) + '</div>' : '') +
+      (stage.lastFailure ? '<div class="detail">Last failure: ' + esc(stage.lastFailure.evidence) + '</div>' : '') +
       (stage.dispatchRevision ? '<div class="detail">Ran under revision ' + stage.dispatchRevision + '</div>' : '') +
       (stage.id === run.currentStageId ? '<div class="detail">Current attempt ' + stage.attempt + '</div>' : '') +
       '</li>').join('') + '</ol>' + suggestion +
@@ -763,25 +823,80 @@ function closeModal() {
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
 document.getElementById('modal-close').addEventListener('click', closeModal);
-function openConfigurationEditor(configuration = null) {
+function openConfigurationEditor(configuration = null, stageCatalog = []) {
+  const knownIds = new Set(stageCatalog.map((stage) => stage.id));
+  const catalogIds = configuration?.stageIds ??
+    (configuration?.stages?.every((stage) => knownIds.has(stage.id)) ? configuration.stages.map((stage) => stage.id) : null);
+  if (configuration && !catalogIds) {
+    openModal('Edit legacy configuration',
+      '<p class="muted">This saved configuration uses custom stages. It is preserved in the legacy editor; create a new configuration to use the checkbox stage catalog.</p>' +
+      '<label class="setting">Configuration JSON<textarea class="txt" id="config-json" spellcheck="false"></textarea></label>' +
+      '<div class="controls"><div class="line"><button class="btn primary" id="config-save">Save configuration</button><button class="btn" id="config-catalog">New catalog configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div></div>');
+    document.getElementById('config-json').value = JSON.stringify(configuration, null, 2);
+    document.getElementById('config-catalog').addEventListener('click', () => openConfigurationEditor(null, stageCatalog));
+    document.getElementById('config-save').addEventListener('click', async () => {
+      const message = document.getElementById('config-msg');
+      try {
+        const value = JSON.parse(document.getElementById('config-json').value);
+        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save', configuration: value }) });
+        await openConfigurations();
+      } catch (err) {
+        message.textContent = err.message;
+        message.className = 'msg err';
+      }
+    });
+    return;
+  }
+  const selectedIds = new Set(catalogIds || []);
+  const catalogById = new Map(stageCatalog.map((stage) => [stage.id, stage]));
   openModal(configuration ? 'Edit configuration' : 'New session configuration',
-    '<p class="muted">Each stage needs an ID, title, instructions, and a verifiable completion criterion. IDs stay stable when stages are renamed or reordered.</p>' +
-    '<label class="setting">Configuration JSON<textarea class="txt" id="config-json" spellcheck="false"></textarea></label>' +
+    '<p class="muted">Choose the stages for this workflow. Stages run in catalog order. Prerequisites must also be selected; validation failures follow the displayed retry arrows. Production deployment waits for your approval.</p>' +
+    '<label class="setting">Configuration name<input class="txt" id="config-name" maxlength="60" value="' + esc(configuration?.name || 'New workflow') + '" /></label>' +
+    '<div class="catalog-picker" id="catalog-picker">' + stageCatalog.map((stage) => {
+      const requirements = stage.requires.length
+        ? '<small>Requires: ' + stage.requires.map((id) => esc(catalogById.get(id)?.title || id)).join(', ') + '</small>'
+        : '';
+      const retry = stage.retryTargetId
+        ? '<small>↶ On failure: return to ' + esc(catalogById.get(stage.retryTargetId)?.title || stage.retryTargetId) +
+          (catalogById.get(stage.retryTargetId)?.manualApproval ? ' after user approval' : '') + '</small>'
+        : '';
+      return '<label class="catalog-option"><input type="checkbox" data-stage-check value="' + esc(stage.id) + '"' +
+        (selectedIds.has(stage.id) ? ' checked' : '') + ' /><span><strong>' + esc(stage.title) + '</strong><small>' +
+        esc(stage.summary || stage.instructions) + '</small>' + requirements + retry +
+        (stage.manualApproval ? '<small>Manual gate — never dispatched automatically.</small>' : '') + '</span></label>';
+    }).join('') + '</div>' +
+    '<div id="catalog-validation" class="msg" role="status" aria-live="polite"></div>' +
+    '<h3>Flow preview</h3><div id="catalog-preview" class="card"></div>' +
     '<div class="controls"><div class="line"><button class="btn primary" id="config-save">Save configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div></div>');
-  const draft = configuration ?? {
-    name: 'New workflow',
-    stages: [{
-      title: 'Investigate',
-      instructions: 'Understand the task and inspect relevant files.',
-      completionCriterion: 'Summarize the relevant behavior and identify the required change.',
-    }],
+  const updatePreview = () => {
+    const ids = [...document.querySelectorAll('[data-stage-check]:checked')].map((input) => input.value);
+    const selected = new Set(ids);
+    const missing = [];
+    for (const id of ids) {
+      const stage = catalogById.get(id);
+      for (const requiredId of stage?.requires || []) {
+        if (!selected.has(requiredId)) missing.push(stage.title + ' requires ' + (catalogById.get(requiredId)?.title || requiredId) + '.');
+      }
+      if (stage?.retryTargetId && !selected.has(stage.retryTargetId)) {
+        missing.push(stage.title + ' needs ' + (catalogById.get(stage.retryTargetId)?.title || stage.retryTargetId) + ' selected for its retry route.');
+      }
+    }
+    const validation = document.getElementById('catalog-validation');
+    validation.textContent = missing.length ? [...new Set(missing)].join(' ') : ids.length ? 'Selection is valid.' : 'Select at least one stage.';
+    validation.className = 'msg' + (missing.length || !ids.length ? ' err' : '');
+    document.getElementById('catalog-preview').innerHTML = configuredGraph(stageCatalog.filter((stage) => selected.has(stage.id)));
+    document.getElementById('config-save').disabled = !ids.length || missing.length > 0;
   };
-  document.getElementById('config-json').value = JSON.stringify(draft, null, 2);
+  document.getElementById('catalog-picker').addEventListener('change', updatePreview);
+  updatePreview();
   document.getElementById('config-save').addEventListener('click', async () => {
     const message = document.getElementById('config-msg');
     try {
-      const value = JSON.parse(document.getElementById('config-json').value);
-      await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save', configuration: value }) });
+      const stageIds = [...document.querySelectorAll('[data-stage-check]:checked')].map((input) => input.value);
+      await api('./configurations', { method: 'POST', body: JSON.stringify({
+        action: 'save',
+        configuration: { id: configuration?.id, name: document.getElementById('config-name').value, stageIds },
+      }) });
       await openConfigurations();
     } catch (err) {
       message.textContent = err.message;
@@ -792,7 +907,7 @@ function openConfigurationEditor(configuration = null) {
 async function openConfigurations() {
   openModal('Session configurations', '<p class="muted">Loading configurations…</p>');
   try {
-    const { configurations } = await api('./configurations');
+    const { configurations, stageCatalog = [] } = await api('./configurations');
     modalBody.innerHTML =
       '<p class="muted">Start a pinned, ordered workflow in this session. The agent completes one stage at a time; you can edit the flow while it runs.</p>' +
       '<div class="controls"><div class="line"><input class="txt" id="run-mission" aria-label="Run mission" placeholder="Mission (optional; defaults to configuration name)" />' +
@@ -803,7 +918,8 @@ async function openConfigurations() {
         '<button class="btn" data-config-edit="' + esc(configuration.id) + '">Edit</button> ' +
         '<button class="btn danger" data-config-delete="' + esc(configuration.id) + '">Delete</button></span></div>' +
         '<div class="detail">Revision ' + configuration.revision + ' · ' + configuration.stages.length + ' stages: ' +
-        configuration.stages.map((stage) => esc(stage.title)).join(' → ') + '</div></div>').join('')
+        configuration.stages.map((stage) => esc(stage.title)).join(' → ') + '</div>' +
+        '<details><summary class="detail">Preview flow graph</summary>' + configuredGraph(configuration.stages) + '</details></div>').join('')
         : '<p class="muted">No configurations yet. Create one to define the stages the session should run.</p>') +
       '<div class="msg" id="config-list-msg" aria-live="polite"></div>';
     modalBody.onclick = async (event) => {
@@ -819,12 +935,12 @@ async function openConfigurations() {
           lastState = { ...result, settings: lastState?.settings };
           last = ''; paint(); closeModal();
         } else if (edit) {
-          openConfigurationEditor(configurations.find((item) => item.id === edit.dataset.configEdit));
+          openConfigurationEditor(configurations.find((item) => item.id === edit.dataset.configEdit), stageCatalog);
         } else if (remove) {
           await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'delete', id: remove.dataset.configDelete }) });
           await openConfigurations();
         } else if (event.target.id === 'config-new') {
-          openConfigurationEditor();
+          openConfigurationEditor(null, stageCatalog);
         }
       } catch (err) {
         const message = document.getElementById('config-list-msg');
@@ -861,6 +977,21 @@ async function openRunEditor() {
   }
 }
 async function runAction(action) {
+  if (action === 'rollback') {
+    openModal('Record production rollback',
+      '<p class="muted">This only records a rollback already completed through your authorized process. It does not execute deployment or rollback commands.</p>' +
+      '<label class="setting">Rollback verification evidence<textarea class="txt" id="rollback-evidence" maxlength="500" required></textarea></label>' +
+      '<div class="controls"><div class="line"><button class="btn danger" id="rollback-save">Record rollback and stop</button><span class="msg" id="rollback-msg" aria-live="polite"></span></div></div>');
+    document.getElementById('rollback-save').addEventListener('click', async () => {
+      const message = document.getElementById('rollback-msg');
+      try {
+        const evidence = document.getElementById('rollback-evidence').value;
+        const result = await api('./run', { method: 'POST', body: JSON.stringify({ action, evidence }) });
+        lastState = { ...result, settings: lastState?.settings }; last = ''; paint(); closeModal();
+      } catch (err) { message.textContent = err.message; message.className = 'msg err'; }
+    });
+    return;
+  }
   if (action === 'save-as-configuration') {
     openModal('Save flow as configuration',
       '<div class="controls"><input class="txt" id="run-config-name" aria-label="Configuration name" placeholder="Configuration name" />' +

@@ -92,14 +92,22 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Templates.** *Templates* lists built-in plans (Bug fix, Feature + PR, Investigation, Refactor)
   and your own, saved from the current plan to `artifacts/templates.json`. Applying one when a
   plan exists starts a new mission and archives the current one.
-- **Configured runs.** *Configurations* lets you define reusable ordered stages, each with a
-  stable ID, instructions and a completion criterion. Configurations are saved globally in
-  `$COPILOT_HOME/extensions/session-factory/artifacts/configurations.json`. Starting one pins its
-  revision into this session's flow state; later edits to the saved configuration affect future
-  runs only. Session Factory sends one stage at a time through the joined session and advances only
-  after `mission_flow_complete_configured_stage` receives the matching stage/attempt IDs and
-  evidence. The agent can propose a flow change, but it does not take effect until the user
-  approves it in the canvas.
+- **Configured runs.** *Configurations* lets you select reusable stages with checkboxes and preview
+  their ordered flow graph. The catalog contains Feature plan, Plan review, Implementation,
+  Implementation review, Build & automated checks, Test env deployment, Test env validation,
+  Production approval, Prod env deployment, and Prod env validation. Prerequisites must be selected;
+  saved custom-stage configurations remain available in the legacy editor. Configurations are
+  saved globally in `$COPILOT_HOME/extensions/session-factory/artifacts/configurations.json`.
+  Starting one pins its revision into this session's flow state; later edits to the saved
+  configuration affect future runs only. Session Factory sends one stage at a time through the
+  joined session and advances only after `mission_flow_complete_configured_stage` receives the
+  matching stage/attempt IDs and evidence. A failed stage with a retry route returns to its
+  configured earlier stage: Plan review → Feature plan; Implementation review and automated checks
+  → Implementation; Test env validation → Test env deployment; production deployment or validation
+  → Production approval. Production deployment is never dispatched before explicit user approval,
+  and every production retry needs approval again. *Record rollback* records evidence of a rollback
+  the user has already completed; it does not execute deployment or rollback commands. The agent can
+  propose a flow change, but it does not take effect until the user approves it in the canvas.
 - **Live flow edits.** During a run, *Edit flow* allows changes to the active and future stages.
   Completed stages and their evidence are immutable. Changes create a run revision and apply to
   the next stage attempt; an already-sent attempt retains its original instruction snapshot.

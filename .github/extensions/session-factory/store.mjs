@@ -4,6 +4,7 @@
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { getCatalogStage } from "./stage-catalog.mjs";
 
 export const STATE_VERSION = 1;
 export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"];
@@ -97,7 +98,7 @@ export class MissionFlowError extends Error {}
  * evidence and note, so replanning never silently un-completes work.
  */
 export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString()) {
-    if (prev?.run && ["running", "paused"].includes(prev.run.status)) {
+    if (prev?.run && ["running", "paused", "awaiting_approval"].includes(prev.run.status)) {
         throw new MissionFlowError("A configured run owns this flow. Edit or stop the run from Session Flow.");
     }
     const titles = (steps ?? []).map((s) => oneLine(s, 200)).filter(Boolean);
@@ -145,11 +146,12 @@ function normalizeRunStages(stages) {
         throw new MissionFlowError(`A configured flow must have between 1 and ${MAX_RUN_STAGES} stages.`);
     }
     const ids = new Set();
-    return stages.map((raw) => {
+    const normalized = stages.map((raw) => {
         const id = String(raw?.id ?? "");
         const title = oneLine(raw?.title, 120);
         const instructions = String(raw?.instructions ?? "").trim();
         const completionCriterion = String(raw?.completionCriterion ?? "").trim();
+        const catalog = getCatalogStage(id);
         if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw new MissionFlowError("Stage IDs must be unique.");
         if (!title || !instructions || !completionCriterion) {
             throw new MissionFlowError("Every stage needs a title, instructions, and completion criterion.");
@@ -158,8 +160,39 @@ function normalizeRunStages(stages) {
             throw new MissionFlowError("Stage instructions or completion criterion exceed the allowed length.");
         }
         ids.add(id);
-        return { id, title, instructions, completionCriterion };
+        return {
+            id,
+            title,
+            instructions,
+            completionCriterion,
+            ...(catalog ? {
+                catalogId: catalog.id,
+                summary: catalog.summary,
+                requires: [...catalog.requires],
+                retryTargetId: catalog.retryTargetId ?? null,
+                manualApproval: !!catalog.manualApproval,
+            } : {}),
+        };
     });
+    const positions = new Map(normalized.map((stage, index) => [stage.id, index]));
+    for (const stage of normalized) {
+        if (!stage.catalogId) continue;
+        for (const dependency of stage.requires) {
+            if (!positions.has(dependency)) {
+                throw new MissionFlowError(`${stage.title} requires ${getCatalogStage(dependency)?.title ?? dependency}.`);
+            }
+            if (positions.get(dependency) >= positions.get(stage.id)) {
+                throw new MissionFlowError("Selected stages must follow the catalog order and prerequisite order.");
+            }
+        }
+        if (stage.retryTargetId && !positions.has(stage.retryTargetId)) {
+            throw new MissionFlowError(`${stage.title} needs its retry stage selected.`);
+        }
+        if (stage.retryTargetId && positions.get(stage.retryTargetId) >= positions.get(stage.id)) {
+            throw new MissionFlowError("Retry routes must point to an earlier stage.");
+        }
+    }
+    return normalized;
 }
 
 function touchRun(state, text, now) {
@@ -174,7 +207,7 @@ function stepForRunStage(state, stage) {
 
 /** Start a pinned copy of a saved configuration as the session's active flow. */
 export function startConfiguredRun(prev, configuration, { mission, runId, attemptId }, now = new Date().toISOString()) {
-    if (prev?.run && ["running", "paused"].includes(prev.run.status)) {
+    if (prev?.run && ["running", "paused", "awaiting_approval"].includes(prev.run.status)) {
         throw new MissionFlowError("A configured run is already active.");
     }
     const stages = normalizeRunStages(configuration?.stages);
@@ -199,6 +232,7 @@ export function startConfiguredRun(prev, configuration, { mission, runId, attemp
         attemptId: null,
         dispatchState: index === 0 ? "ready" : null,
         evidence: null,
+        attemptHistory: [],
         completedAt: null,
     }));
     state.run = {
@@ -210,6 +244,8 @@ export function startConfiguredRun(prev, configuration, { mission, runId, attemp
         status: "running",
         currentStageId: stages[0].id,
         stages: runStages,
+        retryHistory: [],
+        pendingApproval: null,
         history: [],
         suggestion: null,
         createdAt: now,
@@ -355,6 +391,14 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
     stage.evidence = proof;
     stage.completedAt = now;
     stage.dispatchState = "completed";
+    stage.attemptHistory ??= [];
+    stage.attemptHistory.push({
+        attempt: stage.attempt,
+        attemptId: stage.attemptId,
+        outcome: "completed",
+        evidence: proof,
+        completedAt: now,
+    });
     const flowStep = stepForRunStage(state, stage);
     if (flowStep) {
         flowStep.status = "done";
@@ -365,7 +409,7 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
     const next = state.run.stages.find((item) => item.status === "pending");
     if (next) {
         next.status = "active";
-        next.dispatchState = "ready";
+        next.dispatchState = next.manualApproval ? "approval" : "ready";
         state.run.currentStageId = next.id;
         const nextStep = stepForRunStage(state, next);
         if (nextStep) {
@@ -373,13 +417,188 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
             nextStep.startedAt = now;
             nextStep.updatedAt = now;
         }
+        if (next.manualApproval) {
+            state.run.status = "awaiting_approval";
+            state.run.pendingApproval = {
+                kind: "initial",
+                sourceStageId: stage.id,
+                targetStageId: next.id,
+                requestedAt: now,
+            };
+        }
     } else {
         state.run.status = "completed";
         state.run.currentStageId = null;
         state.run.completedAt = now;
+        state.run.pendingApproval = null;
     }
     state.run.updatedAt = now;
     touchRun(state, `Stage completed: ${stage.title}`, now);
+    return state;
+}
+
+export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now = new Date().toISOString()) {
+    if (!prev?.run || prev.run.status !== "running") throw new MissionFlowError("There is no running configured flow.");
+    const state = clone(prev);
+    const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+    const proof = oneLine(evidence, 500);
+    if (!stage || stage.id !== stageId || stage.attemptId !== attemptId || !["sending", "sent"].includes(stage.dispatchState)) {
+        throw new MissionFlowError("This failure report does not match the active stage attempt.");
+    }
+    if (!proof) throw new MissionFlowError("Stage failure requires concrete evidence.");
+    stage.attemptHistory ??= [];
+    stage.attemptHistory.push({
+        attempt: stage.attempt,
+        attemptId: stage.attemptId,
+        outcome: "failed",
+        evidence: proof,
+        completedAt: now,
+    });
+    stage.lastFailure = { evidence: proof, attemptId, failedAt: now };
+    stage.dispatchState = "failed";
+    stage.evidence = null;
+    const retryTarget = state.run.stages.find((item) => item.id === stage.retryTargetId);
+    state.run.retryHistory ??= [];
+    state.run.retryHistory.push({
+        fromStageId: stage.id,
+        targetStageId: retryTarget?.id ?? null,
+        attemptId,
+        evidence: proof,
+        failedAt: now,
+    });
+    if (!retryTarget) {
+        stage.status = "blocked";
+        const flowStep = stepForRunStage(state, stage);
+        if (flowStep) {
+            flowStep.status = "blocked";
+            flowStep.updatedAt = now;
+        }
+        state.run.status = "paused";
+        state.run.pauseReason = `Stage failed: ${stage.title}. Inspect the failure and resume or edit the flow.`;
+        state.run.updatedAt = now;
+        touchRun(state, `Stage failed: ${stage.title}`, now);
+        return state;
+    }
+
+    const retryIndex = state.run.stages.findIndex((item) => item.id === retryTarget.id);
+    for (const [index, item] of state.run.stages.entries()) {
+        if (index < retryIndex) continue;
+        item.status = index === retryIndex ? "active" : "pending";
+        item.dispatchState = index === retryIndex
+            ? (item.manualApproval ? "approval" : "ready")
+            : null;
+        item.attemptId = null;
+        item.evidence = null;
+        item.completedAt = null;
+        const flowStep = stepForRunStage(state, item);
+        if (flowStep) {
+            flowStep.status = index === retryIndex ? "active" : "pending";
+            flowStep.evidence = null;
+            flowStep.startedAt = index === retryIndex ? now : null;
+            flowStep.finishedAt = null;
+            flowStep.updatedAt = now;
+        }
+    }
+    state.run.currentStageId = retryTarget.id;
+    state.run.pauseReason = null;
+    if (retryTarget.manualApproval) {
+        state.run.status = "awaiting_approval";
+        state.run.pendingApproval = {
+            kind: "production-retry",
+            sourceStageId: stage.id,
+            targetStageId: retryTarget.id,
+            evidence: proof,
+            requestedAt: now,
+        };
+    } else {
+        state.run.status = "running";
+        state.run.pendingApproval = null;
+    }
+    state.run.updatedAt = now;
+    touchRun(state, `Retry from ${stage.title} to ${retryTarget.title}`, now);
+    return state;
+}
+
+export function approveConfiguredStage(prev, attemptId, now = new Date().toISOString()) {
+    if (!prev?.run || prev.run.status !== "awaiting_approval") {
+        throw new MissionFlowError("There is no configured stage waiting for approval.");
+    }
+    const state = clone(prev);
+    const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+    if (!stage?.manualApproval || stage.dispatchState !== "approval") {
+        throw new MissionFlowError("The active stage is not an approval gate.");
+    }
+    stage.status = "done";
+    stage.dispatchState = "approved";
+    stage.evidence = "Approved by the user in Session Flow.";
+    stage.completedAt = now;
+    stage.attemptHistory ??= [];
+    stage.attemptHistory.push({
+        attempt: stage.attempt,
+        outcome: "approved",
+        evidence: stage.evidence,
+        completedAt: now,
+    });
+    const flowStep = stepForRunStage(state, stage);
+    if (flowStep) {
+        flowStep.status = "done";
+        flowStep.evidence = stage.evidence;
+        flowStep.finishedAt = now;
+        flowStep.updatedAt = now;
+    }
+    const next = state.run.stages.find((item) => item.status === "pending");
+    state.run.pendingApproval = null;
+    if (!next) {
+        state.run.status = "completed";
+        state.run.currentStageId = null;
+        state.run.completedAt = now;
+        state.run.updatedAt = now;
+        touchRun(state, `Approved final stage: ${stage.title}`, now);
+        return state;
+    }
+    next.status = "active";
+    next.dispatchState = "ready";
+    state.run.currentStageId = next.id;
+    state.run.status = "running";
+    state.run.updatedAt = now;
+    const nextStep = stepForRunStage(state, next);
+    if (nextStep) {
+        nextStep.status = "active";
+        nextStep.startedAt = now;
+        nextStep.updatedAt = now;
+    }
+    touchRun(state, `Approved stage: ${stage.title}`, now);
+    return prepareConfiguredStage(state, attemptId, now);
+}
+
+export function recordConfiguredRollback(prev, evidence, now = new Date().toISOString()) {
+    if (prev?.run?.status !== "awaiting_approval" || prev.run.pendingApproval?.kind !== "production-retry") {
+        throw new MissionFlowError("Rollback can only be recorded after a failed production validation.");
+    }
+    const proof = oneLine(evidence, 500);
+    if (!proof) throw new MissionFlowError("Rollback evidence is required.");
+    const state = clone(prev);
+    const approval = state.run.stages.find((item) => item.id === state.run.currentStageId);
+    if (approval) {
+        approval.status = "skipped";
+        approval.dispatchState = "completed";
+        approval.evidence = "Production retry declined after rollback.";
+        approval.completedAt = now;
+        const flowStep = stepForRunStage(state, approval);
+        if (flowStep) {
+            flowStep.status = "skipped";
+            flowStep.evidence = proof;
+            flowStep.finishedAt = now;
+            flowStep.updatedAt = now;
+        }
+    }
+    state.run.status = "stopped";
+    state.run.currentStageId = null;
+    state.run.pendingApproval = null;
+    state.run.resolution = { outcome: "rolled_back", evidence: proof, completedAt: now };
+    state.run.completedAt = now;
+    state.run.updatedAt = now;
+    touchRun(state, "Production rollback recorded; configured run stopped", now);
     return state;
 }
 
@@ -477,18 +696,26 @@ export function resumeConfiguredRun(prev, attemptId, now = new Date().toISOStrin
     state.run.status = "running";
     state.run.pauseReason = null;
     state.run.pauseRequested = false;
+    stage.status = "active";
     stage.dispatchState = "ready";
+    const flowStep = stepForRunStage(state, stage);
+    if (flowStep) {
+        flowStep.status = "active";
+        flowStep.updatedAt = now;
+    }
     state.run.updatedAt = now;
     touchRun(state, `Resuming at stage: ${stage.title}`, now);
     return prepareConfiguredStage(state, attemptId, now);
 }
 
 export function stopConfiguredRun(prev, now = new Date().toISOString()) {
-    if (!prev?.run || !["running", "paused"].includes(prev.run.status)) {
+    if (!prev?.run || !["running", "paused", "awaiting_approval"].includes(prev.run.status)) {
         throw new MissionFlowError("There is no active configured flow to stop.");
     }
     const state = clone(prev);
     state.run.status = "stopped";
+    state.run.pendingApproval = null;
+    state.run.currentStageId = null;
     state.run.stoppedAt = now;
     state.run.updatedAt = now;
     touchRun(state, "Configured flow stopped", now);
@@ -837,13 +1064,16 @@ export function contextReminder(state, { auto = false } = {}) {
             "Before your final answer this turn, call mission_flow_set_plan with a one-sentence mission and 3–7 ordered steps derived from the whole conversation, then mark the step you are working on active. Follow the mission-flow skill.",
         ].join("\n");
     }
-    if (state.run && ["running", "paused"].includes(state.run.status)) {
+    if (state.run && ["running", "paused", "awaiting_approval"].includes(state.run.status)) {
         const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+        const approvalPending = state.run.status === "awaiting_approval";
         return [
             `[Session Factory configured run] ${state.run.configurationName} — revision ${state.run.revision}.`,
             `Run status: ${state.run.status}${state.run.pauseReason ? ` (${state.run.pauseReason})` : ""}.`,
             stage ? `Current stage: ${stage.title}.` : "There is no active stage.",
-            "Session Factory owns stage order. Do not edit the flow or advance stages yourself. Complete the current stage only with mission_flow_complete_configured_stage using the supplied stage ID, attempt ID, and verified evidence. Suggestions must use mission_flow_suggest_configured_run_edit and await user approval.",
+            approvalPending
+                ? "A manual production approval is pending. Do not deploy or advance; wait for the user to approve, record a completed rollback, or stop the run in Session Flow."
+                : "Session Factory owns stage order. Do not edit the flow or advance stages yourself. Complete the current stage only with mission_flow_complete_configured_stage using the supplied stage ID, attempt ID, and verified evidence. Suggestions must use mission_flow_suggest_configured_run_edit and await user approval.",
         ].join("\n");
     }
     const { done, total } = progress(state);

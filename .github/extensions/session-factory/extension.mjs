@@ -35,10 +35,12 @@ import {
     carryLinks,
     childIds,
     contextReminder,
+    approveConfiguredStage,
     completeConfiguredStage,
     confirmConfiguredDispatch,
     createDraft,
     editConfiguredRun,
+    failConfiguredStage,
     loadState,
     missionFilePath,
     needsPlan,
@@ -47,6 +49,7 @@ import {
     recordChild,
     recordChildReport,
     recordPrompt,
+    recordConfiguredRollback,
     recordReply,
     recordToolActivity,
     recordTurnEnd,
@@ -72,7 +75,7 @@ import { SCOPES, VIEWS, loadSettings, saveSettings } from "./settings.mjs";
 import { renderPage } from "./canvas-page.mjs";
 import { extractActivity, hasActivity } from "./activity.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
-import { deleteConfiguration, findConfiguration, listConfigurations, saveConfiguration } from "./configurations.mjs";
+import { deleteConfiguration, findConfiguration, listConfigurations, listStageCatalog, saveConfiguration } from "./configurations.mjs";
 import { exportFlow } from "./export.mjs";
 import { scanSessions } from "./dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
@@ -215,7 +218,7 @@ const tools = [
         },
         handler: toolHandler(async (ws, args) => {
             const next = await withState(ws, (cur) => {
-                if (cur?.run && ["running", "paused"].includes(cur.run.status)) {
+                if (cur?.run && ["running", "paused", "awaiting_approval"].includes(cur.run.status)) {
                     throw new MissionFlowError("A configured run owns this flow. Report completion with mission_flow_complete_configured_stage.");
                 }
                 return updateStep(cur, args);
@@ -237,7 +240,7 @@ const tools = [
         },
         handler: toolHandler(async (ws, args) => {
             const next = await withState(ws, (cur) => {
-                if (cur?.run && ["running", "paused"].includes(cur.run.status)) {
+                if (cur?.run && ["running", "paused", "awaiting_approval"].includes(cur.run.status)) {
                     throw new MissionFlowError("Use the configured run controls to pause or stop this flow.");
                 }
                 return setBlocker(cur, args);
@@ -261,6 +264,31 @@ const tools = [
         handler: toolHandler(async (ws, args) => {
             const next = await withState(ws, (cur) => completeConfiguredStage(cur, args));
             return asToolResult(next, "Configured stage completion recorded.");
+        }),
+    },
+    {
+        name: "mission_flow_fail_configured_stage",
+        description:
+            "Report a configured stage failure after checking its criterion. Include concrete evidence and the exact stage and attempt IDs. Session Factory follows the configured retry route or pauses for the user.",
+        parameters: {
+            type: "object",
+            properties: {
+                stageId: { type: "string", description: "Exact stable ID of the active stage." },
+                attemptId: { type: "string", description: "Exact ID of this stage attempt." },
+                evidence: { type: "string", description: "Concrete evidence describing why the stage failed." },
+            },
+            required: ["stageId", "attemptId", "evidence"],
+        },
+        handler: toolHandler(async (ws, args) => {
+            const next = await withState(ws, (cur) => failConfiguredStage(cur, args));
+            const target = next.run?.currentStageId
+                ? next.run.stages.find((stage) => stage.id === next.run.currentStageId)
+                : null;
+            return asToolResult(next, target?.manualApproval
+                ? "Stage failure recorded. The run is waiting for production approval."
+                : target
+                    ? `Stage failure recorded. Retry is routed to ${target.title}.`
+                    : "Stage failure recorded. The run is paused for review.");
         }),
     },
     {
@@ -385,6 +413,7 @@ async function autoOpenCanvas(s) {
 
 function configuredStagePrompt(run, stage) {
     const snapshot = stage.dispatchSnapshot ?? stage;
+    const retryTarget = run.stages.find((item) => item.id === stage.retryTargetId);
     return [
         `${RUN_PREFIX} ${run.configurationName}, flow revision ${run.revision}.`,
         `Stage ID: ${stage.id}`,
@@ -392,7 +421,11 @@ function configuredStagePrompt(run, stage) {
         `Stage: ${snapshot.title}`,
         `Instructions: ${snapshot.instructions}`,
         `Completion criterion: ${snapshot.completionCriterion}`,
-        "Carry out only this stage. Verify the completion criterion, then call mission_flow_complete_configured_stage with the exact stageId and attemptId above and concrete evidence. If it cannot be completed, explain the blocker and do not claim completion. Do not start another stage; Session Factory will dispatch it.",
+        "Carry out only this stage. If its completion criterion is met, call mission_flow_complete_configured_stage with the exact stageId and attemptId above and concrete evidence.",
+        retryTarget
+            ? `If this stage fails its criterion, call mission_flow_fail_configured_stage with the exact stageId and attemptId above and concrete evidence. Session Factory will route the retry to ${retryTarget.title}.`
+            : "If this stage fails its criterion, call mission_flow_fail_configured_stage with the exact stageId and attemptId above and concrete evidence. The run will pause for review.",
+        "Do not start another stage yourself; Session Factory owns the transitions.",
         "If the flow should change, call mission_flow_suggest_configured_run_edit with the full ordered stages and stable IDs. The suggestion will not take effect unless the user approves it.",
     ].join("\n");
 }
@@ -637,7 +670,9 @@ async function startServer(getSession) {
                 return sendJson(400, { error: "Unsupported template action." });
             }
             if (url.pathname === "/configurations") {
-                if (req.method === "GET") return sendJson(200, { configurations: await listConfigurations() });
+                if (req.method === "GET") {
+                    return sendJson(200, { configurations: await listConfigurations(), stageCatalog: listStageCatalog() });
+                }
                 if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
                 const body = await readJsonBody(req, 180000);
                 try {
@@ -676,6 +711,11 @@ async function startServer(getSession) {
                     } else if (body.action === "resume") {
                         dispatchAttemptId = randomUUID();
                         next = await withState(ws, (cur) => resumeConfiguredRun(cur, dispatchAttemptId));
+                    } else if (body.action === "approve") {
+                        dispatchAttemptId = randomUUID();
+                        next = await withState(ws, (cur) => approveConfiguredStage(cur, dispatchAttemptId));
+                    } else if (body.action === "rollback") {
+                        next = await withState(ws, (cur) => recordConfiguredRollback(cur, body.evidence));
                     } else if (body.action === "restart") {
                         next = await withState(ws, (cur) => requestConfiguredRunRestart(cur));
                     } else if (body.action === "stop") {

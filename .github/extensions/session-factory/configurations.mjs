@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
+import { buildCatalogStages, getCatalogStage, STAGE_CATALOG } from "./stage-catalog.mjs";
 
 const MAX_CONFIGURATIONS = 50;
 const MAX_STAGES = 30;
@@ -28,30 +29,45 @@ function cleanInstructions(value, label, max) {
 
 export function normalizeConfiguration(input, existing = null) {
     const name = cleanText(input?.name, "Configuration name", 60);
-    if (!Array.isArray(input?.stages) || input.stages.length === 0 || input.stages.length > MAX_STAGES) {
-        throw new Error(`A configuration must have between 1 and ${MAX_STAGES} stages.`);
+    const stageIds = Array.isArray(input?.stageIds)
+        ? input.stageIds
+        : (Array.isArray(input?.stages) && input.stages.every((stage) => getCatalogStage(stage?.id))
+            ? input.stages.map((stage) => stage.id)
+            : null);
+    let stages;
+    if (stageIds) {
+        stages = buildCatalogStages(stageIds);
+    } else {
+        if (!Array.isArray(input?.stages) || input.stages.length === 0 || input.stages.length > MAX_STAGES) {
+            throw new Error(`A configuration must have between 1 and ${MAX_STAGES} stages.`);
+        }
+        const ids = new Set();
+        stages = input.stages.map((stage) => {
+            const id = String(stage?.id ?? randomUUID());
+            if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw new Error("Stage IDs must be unique and contain only letters, numbers, _ or -.");
+            ids.add(id);
+            return {
+                id,
+                title: cleanText(stage?.title, "Stage title", 120),
+                instructions: cleanInstructions(stage?.instructions, "Stage instructions", 4000),
+                completionCriterion: cleanInstructions(stage?.completionCriterion, "Completion criterion", 1000),
+            };
+        });
     }
-    const ids = new Set();
-    const stages = input.stages.map((stage) => {
-        const id = String(stage?.id ?? randomUUID());
-        if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw new Error("Stage IDs must be unique and contain only letters, numbers, _ or -.");
-        ids.add(id);
-        return {
-            id,
-            title: cleanText(stage?.title, "Stage title", 120),
-            instructions: cleanInstructions(stage?.instructions, "Stage instructions", 4000),
-            completionCriterion: cleanInstructions(stage?.completionCriterion, "Completion criterion", 1000),
-        };
-    });
     const now = new Date().toISOString();
     return {
         id: existing?.id ?? `config-${randomUUID()}`,
         name,
         revision: (existing?.revision ?? 0) + 1,
         stages,
+        stageIds: stageIds ? stages.map((stage) => stage.id) : null,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
     };
+}
+
+export function listStageCatalog() {
+    return STAGE_CATALOG.map((stage) => ({ ...stage, requires: [...stage.requires] }));
 }
 
 export async function loadConfigurations(file = configurationsFilePath()) {

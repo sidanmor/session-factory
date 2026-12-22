@@ -8,6 +8,7 @@ import {
     MAX_DRAFT_PROMPTS,
     MissionFlowError,
     STALL_TURNS,
+    approveConfiguredStage,
     completeConfiguredStage,
     carryLinks,
     childIds,
@@ -15,10 +16,12 @@ import {
     contextReminder,
     createDraft,
     editConfiguredRun,
+    failConfiguredStage,
     prepareConfiguredStage,
     recordChild,
     recordChildReport,
     recordReply,
+    recordConfiguredRollback,
     recordToolActivity,
     loadState,
     missionFilePath,
@@ -44,6 +47,7 @@ import {
     updateStep,
 } from "../store.mjs";
 import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, settingsFilePath } from "../settings.mjs";
+import { buildCatalogStages, STAGE_CATALOG } from "../stage-catalog.mjs";
 
 const plan = () => setPlan(null, { mission: "Ship feature", steps: ["Design", "Build", "Test"] });
 
@@ -329,8 +333,13 @@ test("configuration and live-run controls are present and the canvas script pars
     const { renderPage } = await import("../canvas-page.mjs");
     const html = renderPage("test-token");
     assert.match(html, /id="configurations-btn"/);
+    assert.match(html, /data-stage-check/);
+    assert.match(html, /Flow preview/);
+    assert.match(html, /retry-paths/);
     assert.match(html, /data-run-action="restart"/);
     assert.match(html, /data-run-action="accept-suggestion"/);
+    assert.match(html, /data-run-action="approve"/);
+    assert.match(html, /data-run-action="rollback"/);
     assert.match(html, /Apply flow revision/);
     const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
     assert.ok(script);
@@ -526,6 +535,37 @@ const config = {
     ],
 };
 
+function catalogRunAt(targetStageId) {
+    let attempt = 0;
+    let state = startConfiguredRun(null, {
+        id: "catalog-config",
+        name: "Release workflow",
+        revision: 1,
+        stages: buildCatalogStages(STAGE_CATALOG.map((stage) => stage.id)),
+    }, { mission: "Release feature", runId: "catalog-run", attemptId: `catalog-${++attempt}` });
+    while (state.run.currentStageId !== targetStageId) {
+        if (state.run.status === "awaiting_approval") {
+            state = approveConfiguredStage(state, `catalog-${++attempt}`);
+            continue;
+        }
+        let stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+        if (stage.dispatchState === "ready") {
+            state = prepareConfiguredStage(state, `catalog-${++attempt}`);
+            stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+        }
+        if (stage.dispatchState === "sending") {
+            state = confirmConfiguredDispatch(state, stage.attemptId);
+            stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+        }
+        state = completeConfiguredStage(state, {
+            stageId: stage.id,
+            attemptId: stage.attemptId,
+            evidence: `Verified ${stage.title}.`,
+        });
+    }
+    return state;
+}
+
 test("configured run pins stages and advances only on a matching evidence report", () => {
     let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-1", attemptId: "attempt-1" });
     assert.equal(state.run.configurationRevision, 3);
@@ -546,6 +586,83 @@ test("configured run pins stages and advances only on a matching evidence report
     assert.equal(state.run.currentStageId, "implement");
     assert.equal(state.run.stages[1].dispatchState, "ready");
     assert.equal(state.run.status, "running");
+});
+
+test("catalog selection enforces prerequisites and preserves catalog retry routes", () => {
+    assert.throws(() => buildCatalogStages(["test-env-validation"]), /requires Test env deployment/);
+    const stages = buildCatalogStages(["implementation", "feature-plan", "plan-review"]);
+    assert.deepEqual(stages.map((stage) => stage.id), ["feature-plan", "plan-review", "implementation"]);
+    assert.equal(stages.find((stage) => stage.id === "plan-review").retryTargetId, "feature-plan");
+    assert.equal(STAGE_CATALOG.find((stage) => stage.id === "production-approval").manualApproval, true);
+});
+
+test("test validation failure routes back to test deployment and preserves attempt history", () => {
+    let state = catalogRunAt("test-env-validation");
+    state = prepareConfiguredStage(state, "test-validation-attempt");
+    state = confirmConfiguredDispatch(state, "test-validation-attempt");
+    state = failConfiguredStage(state, {
+        stageId: "test-env-validation",
+        attemptId: "test-validation-attempt",
+        evidence: "Smoke test returned an unexpected status.",
+    });
+    assert.equal(state.run.status, "running");
+    assert.equal(state.run.currentStageId, "test-env-deployment");
+    assert.equal(state.run.stages.find((stage) => stage.id === "test-env-deployment").dispatchState, "ready");
+    assert.equal(state.run.stages.find((stage) => stage.id === "test-env-deployment").attemptHistory[0].outcome, "completed");
+    assert.equal(state.run.stages.find((stage) => stage.id === "test-env-validation").attemptHistory[0].outcome, "failed");
+    assert.deepEqual(state.run.retryHistory[0], {
+        fromStageId: "test-env-validation",
+        targetStageId: "test-env-deployment",
+        attemptId: "test-validation-attempt",
+        evidence: "Smoke test returned an unexpected status.",
+        failedAt: state.run.retryHistory[0].failedAt,
+    });
+});
+
+test("production deployment waits for approval and failed production validation pauses for retry or rollback", () => {
+    let state = catalogRunAt("production-approval");
+    assert.equal(state.run.status, "awaiting_approval");
+    assert.equal(state.run.stages.find((stage) => stage.id === "production-approval").dispatchState, "approval");
+    assert.match(contextReminder(state), /manual production approval is pending/i);
+    assert.throws(() => setPlan(state, { mission: "Bypass approval", steps: ["Deploy"] }), /owns this flow/);
+    const anotherConfiguration = {
+        id: "another-config",
+        name: "Another release workflow",
+        revision: 1,
+        stages: buildCatalogStages(STAGE_CATALOG.map((stage) => stage.id)),
+    };
+    assert.throws(() => startConfiguredRun(state, anotherConfiguration, {
+        mission: "Another feature", runId: "another-run", attemptId: "another-attempt",
+    }), /already active/);
+    state = stopConfiguredRun(state);
+    assert.equal(state.run.status, "stopped");
+    assert.equal(state.run.currentStageId, null);
+    assert.equal(state.run.pendingApproval, null);
+
+    state = catalogRunAt("production-approval");
+    state = approveConfiguredStage(state, "production-deploy-attempt");
+    assert.equal(state.run.currentStageId, "prod-env-deployment");
+    assert.equal(state.run.stages.find((stage) => stage.id === "prod-env-deployment").dispatchState, "sending");
+
+    state = catalogRunAt("prod-env-validation");
+    state = prepareConfiguredStage(state, "prod-validation-attempt");
+    state = confirmConfiguredDispatch(state, "prod-validation-attempt");
+    state = failConfiguredStage(state, {
+        stageId: "prod-env-validation",
+        attemptId: "prod-validation-attempt",
+        evidence: "Production health check failed.",
+    });
+    assert.equal(state.run.status, "awaiting_approval");
+    assert.equal(state.run.currentStageId, "production-approval");
+    assert.equal(state.run.pendingApproval.kind, "production-retry");
+    assert.throws(() => recordConfiguredRollback(state, ""), /Rollback evidence is required/);
+    state = recordConfiguredRollback(state, "Rolled back to release 42 and verified health.");
+    assert.equal(state.run.status, "stopped");
+    assert.deepEqual(state.run.resolution, {
+        outcome: "rolled_back",
+        evidence: "Rolled back to release 42 and verified health.",
+        completedAt: state.run.resolution.completedAt,
+    });
 });
 
 test("live run edits preserve stable IDs and completed stage evidence", () => {

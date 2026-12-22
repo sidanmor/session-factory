@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
     deleteConfiguration,
     listConfigurations,
+    listStageCatalog,
     saveConfiguration,
 } from "../configurations.mjs";
 
@@ -69,6 +70,28 @@ test("configuration deletion reports whether an item existed", async () => {
         assert.equal(await deleteConfiguration(saved.id, file), true);
         assert.equal(await deleteConfiguration(saved.id, file), false);
         assert.deepEqual(await listConfigurations(file), []);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("catalog configurations save selected stages in order and reject missing prerequisites", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "session-factory-config-"));
+    const file = join(dir, "configurations.json");
+    try {
+        const catalog = listStageCatalog();
+        const saved = await saveConfiguration({
+            name: "Release workflow",
+            stageIds: ["implementation", "feature-plan", "plan-review"],
+        }, file);
+        assert.deepEqual(saved.stageIds, ["feature-plan", "plan-review", "implementation"]);
+        assert.deepEqual(saved.stages.map((stage) => stage.id), saved.stageIds);
+        assert.equal(saved.stages.find((stage) => stage.id === "plan-review").retryTargetId, "feature-plan");
+        assert.ok(catalog.some((stage) => stage.id === "production-approval" && stage.manualApproval));
+        await assert.rejects(saveConfiguration({
+            name: "Invalid workflow",
+            stageIds: ["test-env-validation"],
+        }, file), /Test env validation requires Test env deployment/);
     } finally {
         await rm(dir, { recursive: true, force: true });
     }

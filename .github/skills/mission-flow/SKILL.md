@@ -19,6 +19,7 @@ Tools:
 | `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`), `blocked` (needs `note`) or `skipped` (no longer needed; excluded from progress). |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
 | `mission_flow_complete_configured_stage` | Complete the active configured stage using its exact stage/attempt IDs and concrete evidence. |
+| `mission_flow_fail_configured_stage` | Report a failed configured stage using its exact stage/attempt IDs and concrete evidence. |
 | `mission_flow_suggest_configured_run_edit` | Propose (but never apply) an edit to a configured run; the user approves or rejects it in the canvas. |
 
 The **Session Flow** canvas has per-canvas Current Mission/Full Session and List/Graph switches.
@@ -60,7 +61,12 @@ and call `mission_flow_complete_configured_stage` with the exact IDs and evidenc
 prompt. Do not edit the checklist with `mission_flow_set_plan` or `mission_flow_update_step`, and
 do not start the next stage yourself. If the flow needs to change, use
 `mission_flow_suggest_configured_run_edit`; it remains a proposal until the user approves it in
-Session Flow. Normal manual mission flows continue to follow the rules below.
+Session Flow. If a stage cannot meet its criterion, call `mission_flow_fail_configured_stage` with
+the exact stage/attempt IDs and concrete failure evidence; Session Factory will follow the
+configured retry route or pause for the user. For catalog flows, respect the selected prerequisite
+order. Production approval is a manual gate: never proceed to production deployment before the user
+approves it. A rollback action records evidence of a rollback the user has already completed; it
+does not execute a rollback. Normal manual mission flows continue to follow the rules below.
 
 ## Every turn
 
