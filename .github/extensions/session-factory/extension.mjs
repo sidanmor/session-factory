@@ -18,6 +18,7 @@
 //
 // Module layout:
 //   store.mjs        pure state transitions + JSON persistence (unit tested)
+//   nesting.mjs      parent/child session links and live child summaries
 //   settings.mjs     global user settings (automatic mission flow, default view)
 //   canvas-page.mjs  HTML page rendered by the canvas
 //   test/            node:test suite
@@ -31,17 +32,22 @@ import { joinSession, createCanvas } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
 import {
     MissionFlowError,
+    carryLinks,
+    childIds,
     contextReminder,
     createDraft,
     loadState,
     missionFilePath,
     needsPlan,
+    recordChild,
+    recordChildReport,
     recordPrompt,
     recordReply,
     recordToolActivity,
     recordTurnEnd,
     saveState,
     setBlocker,
+    setParent,
     setPlan,
     summarize,
     summarizeSession,
@@ -53,6 +59,7 @@ import { extractActivity, hasActivity } from "./activity.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
 import { exportFlow } from "./export.mjs";
 import { scanSessions } from "./dashboard.mjs";
+import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
 const NUDGE_PREFIX = "[Session Factory]";
@@ -241,7 +248,7 @@ async function ensureDraft(s, currentPrompt) {
         }
         const draft = createDraft(prompts);
         if (draft && currentPrompt) draft.turn = { ...draft.turn, state: "running", planChangedThisTurn: false };
-        return draft ?? cur;
+        return draft ? carryLinks(cur, draft) : cur;
     });
 }
 
@@ -304,6 +311,43 @@ function trackTurnEnd(outcome, detail) {
     withState(ws, (cur) =>
         cur?.mission && cur.turn?.state === "running" ? recordTurnEnd(cur, { outcome, detail }) : cur,
     ).catch((err) => session?.log(`session-factory: failed to record turn end: ${err.message}`, { level: "warning" }));
+}
+
+// True when `event` is this session's first conversational message, i.e. the
+// kickoff another session sent when it created this one.
+async function isKickoff(event) {
+    const events = await session.getEvents();
+    const at = Date.parse(event.timestamp);
+    return !events.some((e) => e.type === "user.message" && !e.agentId && e.id !== event.id &&
+        e.data?.source !== "memory" && Date.parse(e.timestamp) < at);
+}
+
+// A message from another session's agent is either a known child reporting
+// back, or the kickoff from the session that created this one.
+async function linkFromMessage(from, event) {
+    const ws = workspaceOrNull(session);
+    if (!ws) return;
+    const { autoMissionFlow } = await loadSettings();
+    const kickoff = await isKickoff(event).catch(() => false);
+    await withState(ws, (cur) => {
+        if (childIds(cur).includes(from)) return recordChildReport(cur, from);
+        if (!kickoff || (!cur?.mission && !autoMissionFlow)) return cur;
+        return setParent(cur, { sessionId: from });
+    });
+}
+
+// Children for the canvas: the ones this session recorded, plus sessions that
+// name this one as their parent but were never recorded here (`unlinked`).
+async function nestedSummary(ws, state, currentId) {
+    const root = dirname(ws);
+    const recorded = childIds(state);
+    let unlinked = [];
+    if (currentId) {
+        const { sessions } = await scanSessions(root, { currentSessionId: currentId }).catch(() => ({ sessions: [] }));
+        unlinked = sessions.filter((x) => x.parent === currentId && !recorded.includes(x.id)).map((x) => x.id);
+    }
+    const ids = [...recorded, ...unlinked];
+    return { nested: ids.length ? await readChildren(root, ids) : {}, unlinkedChildren: unlinked };
 }
 
 // The app's deep link for a session; the id is the session-state folder name.
@@ -456,12 +500,7 @@ async function startServer(getSession) {
             if (url.pathname === "/open-session" && req.method === "POST") {
                 const { id } = await readJsonBody(req);
                 if (!SESSION_ID_RE.test(String(id ?? "")) || !ws) return sendJson(400, { error: "Invalid session id." });
-                // Only sessions with a mission flow (the ones the dashboard lists) can be opened.
-                try {
-                    await stat(missionFilePath(join(dirname(ws), id)));
-                } catch {
-                    return sendJson(404, { error: "Unknown session." });
-                }
+                if (!(await canOpenSession(ws, id))) return sendJson(404, { error: "Unknown session." });
                 await openSessionInApp(id);
                 sendJson(200, { opened: true, url: sessionAppUrl(id) });
                 return;
@@ -476,7 +515,9 @@ async function startServer(getSession) {
             }
             if (url.pathname === "/state") {
                 const state = ws ? await loadState(missionFilePath(ws)) : null;
-                sendJson(200, { ...summarize(state), settings: await loadSettings() });
+                // Child summaries come from other sessions, so like /dashboard they need the token.
+                const nested = ws && state?.mission && authorized ? await nestedSummary(ws, state, live?.sessionId) : {};
+                sendJson(200, { ...summarize(state), ...nested, settings: await loadSettings() });
                 return;
             }
             if (url.pathname === "/settings") {
@@ -590,7 +631,15 @@ session = await joinSession({
 });
 
 // Turn lifecycle. Only root-agent events count (sub-agent events carry agentId).
-session.on("user.message", () => { requestsCache = undefined; });
+session.on("user.message", (event) => {
+    requestsCache = undefined;
+    if (event.agentId) return;
+    const from = agentSourceId(event.data?.source);
+    if (!from) return;
+    linkFromMessage(from, event).catch((err) =>
+        session?.log(`session-factory: failed to record a nested-session link: ${err.message}`, { level: "warning" }),
+    );
+});
 session.on("abort", (event) => {
     if (event.agentId) return;
     pendingOutcome = { outcome: "interrupted", detail: event.data?.reason };
@@ -627,11 +676,14 @@ session.on("tool.execution_complete", (event) => {
     if (!call) return;
     toolCalls.delete(data.toolCallId);
     const result = data.result;
+    const resultText = typeof result?.content === "string" ? result.content : undefined;
+    const child = data.success === false ? null : parseChildSession(call.toolName, resultText);
+    if (child) recordOnActiveStep((cur) => recordChild(cur, { ...child, tool: call.toolName }));
     const activity = extractActivity({
         toolName: call.toolName,
         command: call.command,
         fileEdits: data.fileEdits,
-        resultText: typeof result?.content === "string" ? result.content : undefined,
+        resultText,
     });
     if (hasActivity(activity)) recordOnActiveStep((cur) => recordToolActivity(cur, activity));
 });

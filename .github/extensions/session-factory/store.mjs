@@ -106,6 +106,7 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
         state.pastMissions = [...(prev.pastMissions ?? []), missionSnapshot(prev)];
         state.turn.state = prev.turn.state;
         if (prev.lastPrompt) state.lastPrompt = prev.lastPrompt;
+        carryLinks(prev, state);
     }
     delete state.draft;
     const previous = new Map(state.steps.map((s) => [s.title.toLowerCase(), s]));
@@ -224,6 +225,78 @@ export function recordToolActivity(prev, activity, now = new Date().toISOString(
         }
     }
     return changed ? state : prev;
+}
+
+// ---- Nested sessions ----
+// A parent records each child it creates on the step that was active (or in
+// the session-level `children` strip when no step was active). A child records
+// its `parent` from the kickoff message source. Both links are session-level
+// facts, so they survive drafts and new missions.
+
+const MAX_CHILDREN = 20;
+
+/** Every child session id recorded on the current mission or session. */
+export function childIds(state) {
+    const ids = [
+        ...(state?.steps ?? []).flatMap((s) => (s.children ?? []).map((c) => c.id)),
+        ...(state?.children ?? []).map((c) => c.id),
+    ];
+    return [...new Set(ids)];
+}
+
+function findChild(state, id) {
+    for (const s of state?.steps ?? []) {
+        const c = s.children?.find((x) => x.id === id);
+        if (c) return c;
+    }
+    return state?.children?.find((x) => x.id === id) ?? null;
+}
+
+/**
+ * Link a child session to the active step, or to the session-level strip when
+ * no step is active. Returns `prev` unchanged for an already-known child.
+ */
+export function recordChild(prev, { id, name, tool }, now = new Date().toISOString()) {
+    if (!prev?.mission || !id || findChild(prev, id)) return prev;
+    const state = clone(prev);
+    const i = state.steps.findIndex((s) => s.status === "active");
+    const list = i >= 0 ? (state.steps[i].children ??= []) : (state.children ??= []);
+    const entry = { id, createdAt: now };
+    if (name) entry.name = oneLine(name, 120);
+    if (tool) entry.tool = tool;
+    list.push(entry);
+    if (list.length > MAX_CHILDREN) list.splice(0, list.length - MAX_CHILDREN);
+    addActivity(state, "nested", `${i >= 0 ? `Step ${i + 1}` : "Session"} started nested session ${entry.name ?? id}`, now);
+    state.updatedAt = now;
+    return state;
+}
+
+/** Note that a known child reported back. Unknown senders are ignored. */
+export function recordChildReport(prev, id, now = new Date().toISOString()) {
+    if (!findChild(prev, id)) return prev;
+    const state = clone(prev);
+    const child = findChild(state, id);
+    child.lastReportAt = now;
+    child.reports = (child.reports ?? 0) + 1;
+    addActivity(state, "nested", `${child.name ?? id} reported back`, now);
+    state.updatedAt = now;
+    return state;
+}
+
+/** Record which session created this one. Never overwrites an existing parent. */
+export function setParent(prev, { sessionId }, now = new Date().toISOString()) {
+    if (!sessionId || prev?.parent) return prev;
+    const state = prev ? clone(prev) : emptyState(now);
+    state.parent = { sessionId, linkedAt: now };
+    return state;
+}
+
+/** Copy session-level links (parent and unattached children) onto `next`. */
+export function carryLinks(from, next) {
+    if (!next || !from) return next;
+    if (from.parent && !next.parent) next.parent = from.parent;
+    if (from.children?.length && !next.children?.length) next.children = structuredClone(from.children);
+    return next;
 }
 
 /** The active step once it has gone STALL_TURNS turns without a plan update. */
@@ -382,6 +455,8 @@ export function summarize(state) {
         stalledStep: stalledStep(state),
         turn: state.turn,
         activity: state.activity,
+        children: state.children ?? [],
+        parent: state.parent ?? null,
     };
 }
 

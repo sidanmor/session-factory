@@ -8,8 +8,12 @@ import {
     MAX_DRAFT_PROMPTS,
     MissionFlowError,
     STALL_TURNS,
+    carryLinks,
+    childIds,
     contextReminder,
     createDraft,
+    recordChild,
+    recordChildReport,
     recordReply,
     recordToolActivity,
     loadState,
@@ -19,6 +23,7 @@ import {
     recordTurnEnd,
     saveState,
     setBlocker,
+    setParent,
     setPlan,
     summarize,
     summarizeSession,
@@ -378,6 +383,108 @@ test("dashboard scan finds sessions with mission files, newest first", async () 
         assert.deepEqual(sessions.map((s) => s.id), ["new", "old"]);
         assert.equal(sessions[0].name, "Newest session");
         assert.equal(sessions[0].current, true);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+const CHILD = "5bb909e7-f83f-4a45-975f-4e9491407886";
+const PARENT = "097b1ce7-eea9-4a7c-95e2-5c8c989bb310";
+
+test("nested sessions attach to the active step, or to the session strip without one", () => {
+    let s = recordChild(plan(), { id: "aaaaaaaa-0000-0000-0000-000000000001", name: "Loose" });
+    assert.deepEqual(s.children.map((c) => c.name), ["Loose"]);
+    s = updateStep(s, { step: 2, status: "active" });
+    s = recordChild(s, { id: CHILD, name: "Child", tool: "create_session" });
+    assert.equal(s.steps[1].children[0].id, CHILD);
+    assert.equal(recordChild(s, { id: CHILD, name: "Again" }), s, "known child is not recorded twice");
+    assert.deepEqual(childIds(s), [CHILD, "aaaaaaaa-0000-0000-0000-000000000001"]);
+    s = setPlan(s, { mission: "Ship feature", steps: ["Design", "Build", "Test", "Release"] });
+    assert.equal(s.steps[1].children[0].id, CHILD, "revising the plan keeps a step's children");
+    assert.equal(recordChild(null, { id: CHILD }), null, "no mission, nothing recorded");
+});
+
+test("reports back update only known children", () => {
+    let s = recordChild(updateStep(plan(), { step: 1, status: "active" }), { id: CHILD, name: "Child" });
+    s = recordChildReport(s, CHILD, "2026-12-22T12:14:07Z");
+    s = recordChildReport(s, CHILD, "2026-12-22T12:15:37Z");
+    assert.equal(s.steps[0].children[0].reports, 2);
+    assert.equal(s.steps[0].children[0].lastReportAt, "2026-12-22T12:15:37Z");
+    assert.equal(recordChildReport(s, PARENT), s);
+});
+
+test("the parent link is set once and survives drafts and new missions", () => {
+    let s = setParent(null, { sessionId: PARENT });
+    assert.equal(s.parent.sessionId, PARENT);
+    assert.equal(setParent(s, { sessionId: CHILD }), s, "never overwritten");
+    s = carryLinks(s, createDraft(["Do the nested step"]));
+    assert.equal(s.parent.sessionId, PARENT);
+    s = recordChild(setPlan(s, { mission: "M", steps: ["A"] }), { id: CHILD });
+    s = setPlan(updateStep(s, { step: 1, status: "done", evidence: "ok" }), { mission: "Next", steps: ["B"], newMission: true });
+    assert.equal(s.parent.sessionId, PARENT);
+    assert.deepEqual(s.children.map((c) => c.id), [CHILD], "session-level children move to the new mission");
+    assert.equal(summarize(s).parent.sessionId, PARENT);
+});
+
+test("child sessions are detected from tool results and message sources", async () => {
+    const { parseChildSession, agentSourceId } = await import("../nesting.mjs");
+    const text = `Created session "Extension vs plugin rationale" (id: ${CHILD}) in project "session-factory".`;
+    assert.deepEqual(parseChildSession("create_session", text), { id: CHILD, name: "Extension vs plugin rationale" });
+    assert.equal(parseChildSession("powershell", text), null);
+    assert.equal(parseChildSession("create_session", "Failed to create session"), null);
+    assert.equal(agentSourceId(`agent-${CHILD}`), CHILD);
+    assert.equal(agentSourceId(`agent-workspace-${CHILD}`), null);
+    assert.equal(agentSourceId(""), null);
+});
+
+test("child summaries come from the child's own folder; missing ones are unavailable", async () => {
+    const { readChildren } = await import("../nesting.mjs");
+    const root = await mkdtemp(join(tmpdir(), "sf-nest-"));
+    try {
+        let child = updateStep(plan(), { step: 1, status: "active" });
+        child = { ...recordPrompt(child, "go"), parent: { sessionId: PARENT } };
+        await saveState(missionFilePath(join(root, CHILD)), child);
+        await writeFile(join(root, CHILD, "workspace.yaml"), "id: x\nname: Child session\n");
+        const missing = "bbbbbbbb-0000-0000-0000-000000000002";
+        const out = await readChildren(root, [CHILD, missing], { force: true });
+        assert.equal(out[CHILD].name, "Child session");
+        assert.equal(out[CHILD].status, "running");
+        assert.deepEqual(out[CHILD].progress, { done: 0, total: 3 });
+        assert.equal(out[CHILD].steps.length, 3);
+        assert.deepEqual({ available: out[missing].available, status: out[missing].status }, { available: false, status: "unavailable" });
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test("dashboard scan reports parent and child links for nesting", async () => {
+    const { scanSessions } = await import("../dashboard.mjs");
+    const root = await mkdtemp(join(tmpdir(), "sf-dash-nest-"));
+    try {
+        const parent = recordChild(updateStep(plan(), { step: 1, status: "active" }), { id: CHILD });
+        await saveState(missionFilePath(join(root, PARENT)), parent);
+        await saveState(missionFilePath(join(root, CHILD)), { ...plan(), parent: { sessionId: PARENT } });
+        const { sessions } = await scanSessions(root, { force: true });
+        const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
+        assert.deepEqual(byId[PARENT].children, [CHILD]);
+        assert.equal(byId[CHILD].parent, PARENT);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test("Open is allowed for recorded children and sessions with a flow, nothing else", async () => {
+    const { canOpenSession } = await import("../nesting.mjs");
+    const root = await mkdtemp(join(tmpdir(), "sf-open-"));
+    try {
+        const recorded = "dddddddd-0000-0000-0000-000000000004";
+        const ws = join(root, PARENT);
+        await saveState(missionFilePath(ws), recordChild(plan(), { id: recorded }));
+        await saveState(missionFilePath(join(root, CHILD)), plan());
+        assert.equal(await canOpenSession(ws, recorded), true, "recorded child without a flow file");
+        assert.equal(await canOpenSession(ws, CHILD.toUpperCase()), true, "sibling with a flow file");
+        assert.equal(await canOpenSession(ws, "eeeeeeee-0000-0000-0000-000000000005"), false);
+        assert.equal(await canOpenSession(ws, "../etc"), false);
     } finally {
         await rm(root, { recursive: true, force: true });
     }

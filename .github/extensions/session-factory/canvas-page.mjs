@@ -108,6 +108,19 @@ export function renderPage(token) {
   .card .cname { font-weight: 600; }
   .card { user-select: text; }
   .open-btn { margin-left: 6px; }
+  .nest { margin: 8px 0 0 14px; padding-left: 10px; border-left: 2px dashed var(--border); display: grid; gap: 8px; }
+
+  /* Nested sessions */
+  .badge.running { color: var(--active); } .badge.idle, .badge.unavailable { color: var(--muted); } .badge.waiting { color: var(--warn); }
+  .child { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin-top: 4px; padding: 2px 0 2px 8px; border-left: 2px dashed var(--border); }
+  .child .cname { font-weight: 600; }
+  .child .open-btn { margin-left: 0; padding: 1px 8px; font-size: 11px; }
+  .strip { margin: 6px 0 10px; }
+  .kid { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
+  .kid ol { margin: 6px 0 0; }
+  .kid li { padding: 2px 4px; font-size: 12px; }
+  .tl-row.tl-child .tl-label { padding-left: 14px; color: var(--muted); overflow: visible; }
+  .tl-row.tl-child .open-btn { margin-left: 4px; padding: 0 6px; font-size: 11px; }
 
   /* Drawer and dialogs */
   .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 92vw); z-index: 5; background: var(--bg); border-left: 1px solid var(--border);
@@ -217,12 +230,52 @@ function stepMeta(st) {
   if (a.files?.length) bits.push(a.files.length + ' file' + (a.files.length === 1 ? '' : 's'));
   if (a.commits?.length) bits.push(a.commits.length + ' commit' + (a.commits.length === 1 ? '' : 's'));
   if (a.links?.length) bits.push(a.links.length + ' link' + (a.links.length === 1 ? '' : 's'));
+  if (st.children?.length) bits.push(st.children.length + ' nested session' + (st.children.length === 1 ? '' : 's'));
+  if (waitingOnChild(st)) bits.push('<span class="badge waiting">waiting on child</span>');
   if ((st.idleTurns || 0) >= 3 && st.status === 'active') bits.push('<span class="badge stalled">stalled</span>');
   return bits.length ? '<div class="meta">' + bits.join('<span>·</span>') + '</div>' : '';
 }
 function stepDetail(st) {
   return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
-    (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '') + stepMeta(st);
+    (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '') + stepMeta(st) +
+    (st.children || []).map(childLine).join('');
+}
+
+// ---- Nested sessions ----
+// Recorded links (name, createdAt, lastReportAt) merged with the live summary
+// the server reads from the child's own session folder.
+function childInfo(c) {
+  const live = (lastState?.nested || {})[c.id];
+  return { ...c, ...(live || {}), name: live?.name || c.name || 'Nested session', status: live ? live.status : 'unavailable' };
+}
+function childBadge(status) {
+  return '<span class="badge ' + esc(status) + '">' + (status === 'unavailable' ? 'no flow here' : esc(status)) + '</span>';
+}
+function childLine(c) {
+  const x = childInfo(c);
+  return '<div class="child" title="' + esc(x.id) + '"><span class="cname">↳ ' + esc(x.name) + '</span>' +
+    (x.progress ? '<span>' + x.progress.done + '/' + x.progress.total + '</span>' : '') + childBadge(x.status) +
+    (x.lastReportAt ? '<span class="muted">reported ' + esc(time(x.lastReportAt)) + '</span>' : '') +
+    '<button type="button" class="btn open-btn" data-open-session="' + esc(x.id) + '" aria-label="Open nested session ' + esc(x.name) + '">Open ↗</button></div>';
+}
+function waitingOnChild(st) {
+  return !['done', 'skipped'].includes(st.status) && (st.children || []).some((c) => childInfo(c).status === 'running');
+}
+function childRow(c) {
+  const x = childInfo(c);
+  const status = { running: 'active', done: 'done', blocked: 'blocked' }[x.status] || 'pending';
+  return { id: c.id, number: '', title: '↳ ' + x.name, status, clickable: false, child: true,
+    start: c.createdAt, end: x.status === 'running' ? null : (x.updatedAt || c.lastReportAt || c.createdAt) };
+}
+function nestedStrip(s) {
+  const unattached = s.children || [];
+  const unlinked = (s.unlinkedChildren || []).map((id) => ({ id }));
+  const parent = s.parent?.sessionId
+    ? '<div class="muted">Nested session of <button type="button" class="btn open-btn" data-open-session="' + esc(s.parent.sessionId) + '" aria-label="Open parent session">parent session ↗</button></div>'
+    : '';
+  if (!unattached.length && !unlinked.length) return parent;
+  return parent + '<h2>Nested sessions</h2><div class="strip">' + unattached.map(childLine).join('') +
+    (unlinked.length ? unlinked.map(childLine).join('') + '<div class="muted">Linked by the child session only.</div>' : '') + '</div>';
 }
 function clickAttrs(st, mission) {
   if (st.clickable === false) return '';
@@ -268,8 +321,9 @@ function timelineView(rows, emptyText) {
       bar = '<div class="tl-track"><div class="tl-bar ' + esc(r.status) + '" style="left:' + left.toFixed(2) + '%;width:' + Math.max(0.8, width).toFixed(2) +
         '%" title="' + esc(stamp(r.start)) + ' → ' + esc(r.end ? stamp(r.end) : 'now') + ' (' + esc(duration(r.start, r.end)) + ')"></div></div>';
     }
-    const attrs = r.clickable === false ? ' class="tl-row"' : clickAttrs(r, r.mission).replace('class="clickable"', 'class="clickable tl-row"');
-    return '<div' + attrs + '><div class="tl-label"><span class="muted">' + r.number + '.</span> ' + esc(r.title) +
+    const attrs = r.clickable === false ? ' class="tl-row' + (r.child ? ' tl-child' : '') + '"' : clickAttrs(r, r.mission).replace('class="clickable"', 'class="clickable tl-row"');
+    return '<div' + attrs + '><div class="tl-label">' + (r.child ? '' : '<span class="muted">' + r.number + '.</span> ') + esc(r.title) +
+      (r.child && r.id ? ' <button type="button" class="btn open-btn" data-open-session="' + esc(r.id) + '" aria-label="Open nested session ' + esc(r.title.replace(/^↳ /, '')) + '">Open ↗</button>' : '') +
       (r.start ? ' <span class="muted">' + esc(duration(r.start, r.end)) + '</span>' : '') + '</div>' + bar + '</div>';
   }).join('');
   return '<div class="tl" aria-label="Timeline">' + body + '</div><div class="tl-axis"><span>' + esc(stamp(new Date(t0).toISOString())) + '</span><span>now</span></div>';
@@ -314,10 +368,10 @@ function render(s) {
   const turn = s.turn && s.turn.lastOutcome && s.turn.lastOutcome !== 'completed'
     ? '<div class="muted">Last turn: ' + esc(s.turn.lastOutcome) + '</div>' : '';
   const body = view === 'graph' ? graphView(s)
-    : view === 'timeline' ? timelineView(s.steps.map((st) => ({ ...st, start: st.startedAt, end: st.finishedAt })), 'No step has started yet.')
+    : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [{ ...st, start: st.startedAt, end: st.finishedAt }, ...(st.children || []).map(childRow)]), 'No step has started yet.')
     : listView(s);
   return '<h1>Mission</h1>' + tag + '<p class="mission">' + esc(s.mission) + '</p>' +
-    progressSummary(s) + turn + blocker + stalledBanner(s.stalledStep) +
+    progressSummary(s) + turn + blocker + stalledBanner(s.stalledStep) + nestedStrip(s) +
     '<div class="muted">Click a step for details or Ask Copilot.</div>' + body + activityList(s);
 }
 function sessionMissions(s) {
@@ -341,12 +395,16 @@ function renderSession(s) {
       start: m.startedAt || missionEdge(m, Math.min), end: current && !complete ? null : (m.updatedAt || missionEdge(m, Math.max)),
     };
   });
+  const missionChildren = (m) => [...(m.steps || []).flatMap((st) => st.children || []),
+    ...(m === s.currentMission ? (lastState?.children || []) : [])];
   const detail = ({ mission: m, index }) => {
-    const summary = m.draft ? 'Draft' : m.progress.done + '/' + m.progress.total + ' steps done';
+    const kids = missionChildren(m);
+    const summary = (m.draft ? 'Draft' : m.progress.done + '/' + m.progress.total + ' steps done') +
+      (kids.length ? ' · ' + kids.length + ' nested session' + (kids.length === 1 ? '' : 's') : '');
     const blocker = m.blocker ? '<div class="detail">Blocker: ' + esc(m.blocker.reason) + '</div>' : '';
     return blocker + (m.steps.length
       ? '<details><summary class="detail">' + summary + '</summary>' + listView(m, stepDetail, index) + '</details>'
-      : '<div class="detail">' + summary + '</div>');
+      : '<div class="detail">' + summary + '</div>') + kids.map(childLine).join('');
   };
   const flow = { steps, progress: { done: steps.filter((st) => st.status === 'done').length, total: steps.length } };
   const history = s.requests.map((r) =>
@@ -354,7 +412,7 @@ function renderSession(s) {
     '</span>' + esc(r.text) + '</li>').join('');
   const body = !steps.length ? '<p class="muted">No saved missions yet.</p>'
     : view === 'graph' ? graphView(flow, detail, 'Latest mission')
-    : view === 'timeline' ? timelineView(steps, 'No mission has started yet.')
+    : view === 'timeline' ? timelineView(steps.flatMap((row) => [row, ...missionChildren(row.mission).map(childRow)]), 'No mission has started yet.')
     : listView(flow, detail);
   return '<h1>Full Session</h1>' + automaticTag(s.settings.autoMissionFlow) +
     (s.currentMission ? '<p class="mission">Current mission: ' + esc(s.currentMission.mission) + '</p>' : '') +
@@ -363,12 +421,21 @@ function renderSession(s) {
     '<ol class="activity">' + (history || '<li class="muted">No requests yet.</li>') + '</ol>';
 }
 function renderDashboard(d) {
-  const cards = d.sessions.map((x) => {
+  // Parent links come from both sides: a parent's recorded children and a child's own parent.
+  const byId = new Map(d.sessions.map((x) => [x.id, x]));
+  const parentOf = new Map();
+  for (const x of d.sessions) for (const c of x.children || []) if (byId.has(c) && c !== x.id) parentOf.set(c, x.id);
+  for (const x of d.sessions) if (x.parent && x.parent !== x.id && !parentOf.has(x.id)) parentOf.set(x.id, x.parent);
+  const kidsOf = (id) => d.sessions.filter((x) => parentOf.get(x.id) === id);
+  const card = (x, depth) => {
     const pct = x.progress.total ? Math.round((x.progress.done / x.progress.total) * 100) : 0;
+    const kids = kidsOf(x.id);
     const flags = [x.current ? '<span class="badge active">this session</span>' : '', x.draft ? '<span class="badge draft">draft</span>' : '',
       x.stalled ? '<span class="badge stalled">stalled</span>' : '', x.blocker ? '<span class="badge blocked">blocked</span>' : '',
-      x.turn === 'running' ? '<span class="badge active">running</span>' : ''].join(' ');
-    return '<div class="card' + (x.current ? ' current' : '') + '"><div class="chead"><span class="cname">' + esc(x.name || 'Untitled session') +
+      x.turn === 'running' ? '<span class="badge active">running</span>' : '',
+      x.parent && !byId.has(x.parent) ? '<span class="badge pending">child of another session</span>' : ''].join(' ');
+    const nestedMeta = kids.length ? '<span>' + kids.length + ' nested</span>' : '';
+    return '<div class="card' + (x.current ? ' current' : '') + '"><div class="chead"><span class="cname">' + (depth ? '↳ ' : '') + esc(x.name || 'Untitled session') +
       '</span><span class="muted">' + esc(stamp(x.updatedAt)) + ' ' + (x.current
         ? '<span class="badge active">you are here</span>'
         : '<button type="button" class="btn open-btn" data-open-session="' + esc(x.id) + '" aria-label="Open session ' + esc(x.name || x.mission) + '">Open ↗</button>') +
@@ -377,9 +444,12 @@ function renderDashboard(d) {
       '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
       '<div class="meta"><span>' + x.progress.done + '/' + x.progress.total + ' steps</span>' +
       (x.pastMissions ? '<span>' + x.pastMissions + ' earlier mission' + (x.pastMissions === 1 ? '' : 's') + '</span>' : '') +
-      '<span>Active: ' + (x.activeStep ? esc(x.activeStep.number + '. ' + x.activeStep.title) : 'none') + '</span>' + flags + '</div>' +
-      (x.blocker ? '<div class="detail">Blocker: ' + esc(x.blocker.reason) + '</div>' : '') + '</div>';
-  }).join('');
+      '<span>Active: ' + (x.activeStep ? esc(x.activeStep.number + '. ' + x.activeStep.title) : 'none') + '</span>' + nestedMeta + flags + '</div>' +
+      (x.blocker ? '<div class="detail">Blocker: ' + esc(x.blocker.reason) + '</div>' : '') +
+      (depth === 0 && kids.length ? '<div class="nest">' + kids.map((k) => card(k, 1)).join('') + '</div>' : '') + '</div>';
+  };
+  const isTop = (x) => { const p = parentOf.get(x.id); return !byId.has(p) || (parentOf.get(p) === x.id && x.id < p); };
+  const cards = d.sessions.filter(isTop).map((x) => card(x, 0)).join('');
   const stalled = d.sessions.filter((x) => x.stalled).length;
   const blocked = d.sessions.filter((x) => x.blocker).length;
   return '<h1>All Sessions</h1><div class="meta"><span>' + d.sessions.length + ' sessions with a mission flow</span>' +
@@ -526,7 +596,17 @@ function paintDrawerInfo() {
   if (st.evidence) kv.push(['Evidence', esc(st.evidence)]);
   if (st.note) kv.push(['Note', esc(st.note)]);
   const commitLinks = (sha) => '<code>' + esc(sha) + '</code>';
+  const kids = (st.children || []).map((c) => {
+    const x = childInfo(c);
+    return '<div class="kid">' + childLine(c) +
+      (x.mission ? '<div class="detail">Mission: ' + esc(x.mission) + '</div>' : '') +
+      (x.blocker ? '<div class="detail">Blocker: ' + esc(x.blocker.reason) + '</div>' : '') +
+      (x.steps?.length ? '<ol>' + x.steps.map((t, i) => '<li class="' + esc(t.status) + '"><span class="muted">' + (i + 1) + '.</span><span class="title" style="flex:1">' +
+        esc(t.title) + '</span><span class="badge ' + esc(t.status) + '">' + esc(t.status) + '</span></li>').join('') + '</ol>'
+        : x.available === false ? '<div class="detail">No mission flow for this session on this machine.</div>' : '') + '</div>';
+  }).join('');
   drawerInfo.innerHTML = '<p class="mission">' + esc(st.title) + '</p><dl class="kv">' + kv.map(([k, v]) => '<dt>' + k + '</dt><dd>' + v + '</dd>').join('') + '</dl>' +
+    (kids ? '<h2>Nested sessions (' + st.children.length + ')</h2>' + kids : '') +
     artifactList('Files changed', a.files, (v) => '<code>' + esc(v) + '</code>') +
     artifactList('Commits', a.commits, commitLinks) +
     artifactList('Links', a.links, (v) => '<a href="' + esc(v) + '" target="_blank" rel="noopener">' + esc(v.replace('https://github.com/', '')) + '</a>') +
@@ -603,6 +683,7 @@ async function openSession(button) {
   setTimeout(() => { button.disabled = false; button.textContent = 'Open ↗'; }, 2500);
 }
 drawerControls.addEventListener('click', (e) => { const b = e.target.closest('[data-ask]'); if (b) ask(b.dataset.ask, b.dataset.askStep, b); });
+drawerInfo.addEventListener('click', (e) => { const b = e.target.closest('button[data-open-session]'); if (b) openSession(b); });
 
 // ---- Dialogs: templates and export ----
 function openModal(title, html) {
@@ -746,7 +827,7 @@ defaultScopeBox.addEventListener('change', async () => {
 let last = '';
 async function tick() {
   try {
-    const res = await fetch('./state', { cache: 'no-store' });
+    const res = await fetch('./state', { cache: 'no-store', headers: { 'X-Session-Factory-Token': TOKEN } });
     const text = await res.text();
     if (text !== last) {
       last = text;

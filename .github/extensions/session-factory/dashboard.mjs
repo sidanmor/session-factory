@@ -3,7 +3,7 @@
 
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { loadState, missionFilePath, progress, activeStep, stalledStep } from "./store.mjs";
+import { loadState, missionFilePath, progress, activeStep, stalledStep, childIds } from "./store.mjs";
 
 const CONCURRENCY = 64;
 const CACHE_MS = 15_000;
@@ -23,7 +23,7 @@ async function mapLimit(items, limit, fn) {
     return out;
 }
 
-async function sessionName(dir) {
+export async function sessionName(dir) {
     try {
         const yaml = await readFile(join(dir, "workspace.yaml"), "utf-8");
         const match = yaml.match(/^name:\s*(.+)$/m);
@@ -67,6 +67,8 @@ export async function scanSessions(root, { currentSessionId, force = false, now 
             blocker: state.blocker ? { reason: state.blocker.reason } : null,
             stalled: stalled ? { number: stalled.number, idleTurns: stalled.idleTurns } : null,
             turn: state.turn?.state ?? "idle",
+            parent: state.parent?.sessionId ?? null,
+            children: childIds(state),
             updatedAt: state.updatedAt,
         };
     });

@@ -17,6 +17,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
 | `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
+| `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
 | `.github/extensions/session-factory/canvas-page.mjs` | Canvas page: list, graph and timeline views, step details drawer, templates and export dialogs, dashboard and ⚙ settings. |
 | `.github/extensions/session-factory/test/` | `node:test` suite for the state and settings logic. |
 | `.github/skills/mission-flow/SKILL.md` | Skill telling the agent how to read/update the plan each turn. |
@@ -69,6 +70,21 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   session). *Start in nested session* asks Copilot to mark the step active, open a coordinated
   nested session (`create_session`) with the mission and step list to carry out that step, then
   verify its report, mark the step done and continue the flow.
+- **Nested sessions.** Child sessions are linked from both sides:
+  - **In the parent:** when `create_session`, `open_pr_session`, `open_issue_session` or `fork_session` returns `(id: <uuid>)`,
+    the child is recorded on the active step, or in a session-level *Nested sessions* strip when no step is active. A
+    later message whose source is `agent-<childId>` marks that child as *reported*.
+  - **In the child:** its first message (the kickoff) comes from `agent-<parentId>`, so it records its parent.
+
+  The canvas reads each child's own mission-flow file from its session folder:
+  - **List and Graph:** a `↳ name · done/total · status · reported · Open ↗` line under the step.
+  - **Timeline:** an indented bar for the child.
+  - **Step details:** the child's mission and checklist.
+  - **Waiting label:** a step that isn't done shows *waiting on child* while a child is running.
+  - **Children without a flow here:** they show *no flow here*, for example cloud sessions or sessions in other repos.
+
+  A child's progress never changes the parent step's status; the parent still verifies it. All Sessions nests children
+  under their parent card (one level; deeper levels show as a count).
 - **Stalled-step alerts.** When the active step goes 3 completed turns without a plan update, the
   canvas shows a banner (with Continue/Verify buttons) and the per-prompt reminder asks the agent
   to finish it, mark it blocked, or revise the plan.
@@ -84,10 +100,11 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   step, and stalled/blocked/running flags. Each card's **Open ↗** button jumps to that session; the rest of the card is plain,
   copyable text. The extension opens the app deep link `ghapp://sessions/<id>` (on Windows by
   launching the registered `ghapp` handler directly), since the canvas iframe can't open custom
-  URL schemes itself. Only sessions with a mission-flow file can be opened. Most of the remaining
+  URL schemes itself. Only sessions with a mission-flow file, or children this session recorded, can be opened. Most of the remaining
   delay is the app activating and loading the target session.
 
-All canvas endpoints other than `/state` require the per-server token.
+All canvas endpoints other than `/state` require the per-server token, and `/state` includes child-session
+summaries only when the token is sent.
 ## Automatic mission flow
 
 A global setting, **on by default**, toggled from the canvas ⚙ settings button and stored in
@@ -112,6 +129,13 @@ canvas instances use the selected defaults. Existing `view` preferences are migr
 
 When off, the extension behaves as before: nothing opens automatically, no draft is created, and
 tracking starts only once the agent sets a plan.
+
+## Installation
+
+Use Copilot's `install_extension` tool with the URL of the extension folder at a release tag:
+`https://github.com/sidanmor/session-factory/tree/<tag>/.github/extensions/session-factory`.
+The installed folder's `release.json` records its release version. The `version` in
+`extension.json` is Copilot's manifest schema version, not the release version.
 
 ## Development
 
