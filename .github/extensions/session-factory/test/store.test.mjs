@@ -296,7 +296,7 @@ test("step details drawer offers Ask Copilot actions, including a nested session
     assert.match(html, /Continue this step/);
     assert.match(html, /data-ask="nested"[^>]*>Start in nested session</);
 });
-test("All Sessions is a standalone toolbar button outside the scope segment", async () => {
+test("All Sessions is a standalone toolbar button between Timeline and Templates", async () => {
     const { renderPage } = await import("../canvas-page.mjs");
     const html = renderPage("test-token");
     const scopeSegment = html.match(/<div class="seg" role="group" aria-label="Flow scope">([\s\S]*?)<\/div>/)?.[1];
@@ -304,7 +304,7 @@ test("All Sessions is a standalone toolbar button outside the scope segment", as
     assert.match(scopeSegment, /data-scope="mission"/);
     assert.match(scopeSegment, /data-scope="session"/);
     assert.doesNotMatch(scopeSegment, /data-scope="dashboard"/);
-    assert.match(html, /<button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions<\/button>/);
+    assert.match(html, /<button[^>]*id="view-timeline"[^>]*>Timeline<\/button>\s*<\/div>\s*<button[^>]*data-scope="dashboard"[^>]*>All Sessions<\/button>\s*<button[^>]*id="templates-btn"/);
 });
 test("an active step stalls after turns without plan updates", () => {
     let s = updateStep(plan(), { step: 1, status: "active" });

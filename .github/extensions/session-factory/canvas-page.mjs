@@ -138,12 +138,12 @@ export function renderPage(token) {
     <button type="button" data-scope="mission" aria-pressed="true">Current Mission</button>
     <button type="button" data-scope="session" aria-pressed="false">Full Session</button>
   </div>
-  <button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
   <div class="seg" role="group" aria-label="Session Flow view" id="view-seg">
     <button type="button" id="view-list" data-view="list" aria-pressed="true">List</button>
     <button type="button" id="view-graph" data-view="graph" aria-pressed="false">Graph</button>
     <button type="button" id="view-timeline" data-view="timeline" aria-pressed="false">Timeline</button>
   </div>
+  <button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
   <button class="icon" id="templates-btn" title="Mission templates" aria-label="Mission templates">Templates</button>
   <button class="icon" id="export-btn" title="Export the flow" aria-label="Export the flow">Export</button>
   <button class="icon gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>
