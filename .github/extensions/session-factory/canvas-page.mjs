@@ -158,6 +158,7 @@ export function renderPage(token) {
   </div>
   <button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
   <button class="icon" id="templates-btn" title="Mission templates" aria-label="Mission templates">Templates</button>
+  <button class="icon" id="configurations-btn" title="Session configurations" aria-label="Session configurations">Configurations</button>
   <button class="icon" id="export-btn" title="Export the flow" aria-label="Export the flow">Export</button>
   <button class="icon gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>
   <div class="panel" id="panel" hidden role="dialog" aria-label="Session Factory settings">
@@ -345,17 +346,75 @@ function stalledBanner(st) {
     ' turns without a plan update.</span><button class="btn" data-ask="continue" data-ask-step="' + st.number + '">Ask Copilot to continue</button>' +
     '<button class="btn" data-ask="verify" data-ask-step="' + st.number + '">Verify step</button></div>';
 }
+function runRevisionHistory(run) {
+  if (!run.history?.length) return '';
+  const history = run.history.map((entry, index) => {
+    const next = run.history[index + 1] ?? { stages: run.stages };
+    const before = new Map(entry.stages.map((stage) => [stage.id, stage]));
+    const after = new Map(next.stages.map((stage) => [stage.id, stage]));
+    const changes = [];
+    for (const stage of entry.stages) {
+      const current = after.get(stage.id);
+      if (!current) changes.push('Removed ' + stage.title);
+      else if (stage.title !== current.title || stage.instructions !== current.instructions ||
+          stage.completionCriterion !== current.completionCriterion) changes.push('Updated ' + current.title);
+    }
+    for (const stage of next.stages) if (!before.has(stage.id)) changes.push('Added ' + stage.title);
+    if (entry.stages.map((stage) => stage.id).join('|') !== next.stages.map((stage) => stage.id).join('|') &&
+        !changes.some((change) => change.startsWith('Added ') || change.startsWith('Removed '))) changes.push('Reordered stages');
+    return '<li><strong>Revision ' + entry.revision + '</strong> · ' + esc(entry.source || 'user') + ' · ' +
+      esc(stamp(entry.changedAt)) + '<div class="detail">' + esc(changes.join('; ') || 'No stage content change') + '</div></li>';
+  }).join('');
+  return '<details><summary class="detail">Flow revision history</summary><ol>' + history + '</ol></details>';
+}
+function runPanel(run) {
+  if (!run) return '';
+  const active = run.stages.find((stage) => stage.id === run.currentStageId);
+  const controls = run.status === 'running'
+    ? '<button class="btn" data-run-edit>Edit flow</button>' +
+      (active?.dispatchState === 'sent'
+        ? (run.restartRequested ? '<button class="btn" disabled>Restart queued</button>' : '<button class="btn" data-run-action="restart">Restart stage</button>')
+        : '') +
+      '<button class="btn" data-run-action="pause">' + (run.pauseRequested ? 'Pausing…' : 'Pause after stage') + '</button>' +
+      '<button class="btn danger" data-run-action="stop">Stop</button>'
+    : run.status === 'paused'
+      ? '<button class="btn primary" data-run-action="resume">Resume / retry current stage</button>' +
+        '<button class="btn" data-run-edit>Edit flow</button>' +
+        '<button class="btn danger" data-run-action="stop">Stop</button>'
+      : '';
+  const suggestion = run.suggestion
+    ? '<div class="notice"><strong>Suggested flow edit</strong><div class="detail">The agent proposed ' + run.suggestion.stages.length +
+      ' stages. This does not affect the run until approved.</div><ol>' + run.suggestion.stages.map((stage) =>
+        '<li><div><strong>' + esc(stage.title) + '</strong><div class="detail">' + esc(stage.instructions) +
+        '</div><div class="detail">Done when: ' + esc(stage.completionCriterion) + '</div></div></li>').join('') +
+      '</ol><button class="btn primary" data-run-action="accept-suggestion">Approve</button> ' +
+      '<button class="btn" data-run-action="reject-suggestion">Reject</button></div>' : '';
+  return '<section class="card"><h2>' + esc(run.configurationName) + ' · run ' + esc(run.status) +
+    ' · revision ' + run.revision + '</h2>' +
+    (run.pauseReason ? '<div class="blocker">' + esc(run.pauseReason) + '</div>' : '') +
+    (run.restartRequested ? '<div class="notice">Restart queued; the current attempt will be discarded when its turn ends.</div>' : '') +
+    (['running', 'paused'].includes(run.status) ? '<div class="muted">Stopping prevents later stages from being dispatched; it does not cancel an agent turn already in progress.</div>' : '') +
+    '<ol>' + run.stages.map((stage) => '<li><strong>' + esc(stage.title) + '</strong> — ' + esc(stage.status) +
+      (stage.evidence ? '<div class="detail">Evidence: ' + esc(stage.evidence) + '</div>' : '') +
+      (stage.dispatchRevision ? '<div class="detail">Ran under revision ' + stage.dispatchRevision + '</div>' : '') +
+      (stage.id === run.currentStageId ? '<div class="detail">Current attempt ' + stage.attempt + '</div>' : '') +
+      '</li>').join('') + '</ol>' + suggestion +
+    runRevisionHistory(run) +
+    '<div class="controls"><div class="line">' + controls +
+    (['completed', 'stopped'].includes(run.status) ? '<button class="btn" data-run-save>Save as configuration</button>' : '') +
+    '</div></div></section>';
+}
 function render(s) {
   const auto = !!s.settings?.autoMissionFlow;
   const tag = automaticTag(auto);
   if (!s.exists) {
-    return '<h1>Session Flow</h1>' + tag + (auto
+    return '<h1>Session Flow</h1>' + tag + runPanel(s.run) + (auto
       ? '<p class="muted">Waiting for the first prompt. Copilot will draft the mission from this chat and keep the plan updated automatically.</p>'
       : '<p class="muted">No mission yet. Ask Copilot to plan the session\\'s mission, start from a template, or turn on automatic mission flow in settings (⚙).</p>') +
-      '<p><button class="btn" data-open-templates>Start from a template</button></p>';
+      '<p><button class="btn" data-open-configurations>Start from a configuration</button> <button class="btn" data-open-templates>Start from a template</button></p>';
   }
   if (s.draft || !s.steps.length) {
-    return '<h1>Mission <span class="badge draft">draft</span></h1>' + tag + '<p class="mission">' + esc(s.mission) + '</p>' +
+    return '<h1>Mission <span class="badge draft">draft</span></h1>' + tag + runPanel(s.run) + '<p class="mission">' + esc(s.mission) + '</p>' +
       '<div class="notice">' + (auto
         ? 'Drafted from this chat. Copilot will build the plan steps on its next turn.'
         : 'Drafted from this chat. Ask Copilot to plan the mission, or turn on automatic mission flow in settings (⚙).') +
@@ -370,7 +429,7 @@ function render(s) {
   const body = view === 'graph' ? graphView(s)
     : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [{ ...st, start: st.startedAt, end: st.finishedAt }, ...(st.children || []).map(childRow)]), 'No step has started yet.')
     : listView(s);
-  return '<h1>Mission</h1>' + tag + '<p class="mission">' + esc(s.mission) + '</p>' +
+  return '<h1>Mission</h1>' + tag + runPanel(s.run) + '<p class="mission">' + esc(s.mission) + '</p>' +
     progressSummary(s) + turn + blocker + stalledBanner(s.stalledStep) + nestedStrip(s) +
     '<div class="muted">Click a step for details or Ask Copilot.</div>' + body + activityList(s);
 }
@@ -402,7 +461,7 @@ function renderSession(s) {
     const summary = (m.draft ? 'Draft' : m.progress.done + '/' + m.progress.total + ' steps done') +
       (kids.length ? ' · ' + kids.length + ' nested session' + (kids.length === 1 ? '' : 's') : '');
     const blocker = m.blocker ? '<div class="detail">Blocker: ' + esc(m.blocker.reason) + '</div>' : '';
-    return blocker + (m.steps.length
+    return (current ? runPanel(m.run) : '') + blocker + (m.steps.length
       ? '<details><summary class="detail">' + summary + '</summary>' + listView(m, stepDetail, index) + '</details>'
       : '<div class="detail">' + summary + '</div>') + kids.map(childLine).join('');
   };
@@ -654,6 +713,11 @@ async function ask(action, step, button) {
 function handleActivate(target) {
   const askBtn = target.closest('[data-ask]');
   if (askBtn) { ask(askBtn.dataset.ask, askBtn.dataset.askStep, askBtn); return true; }
+  if (target.closest('[data-open-configurations]')) { openConfigurations(); return true; }
+  if (target.closest('[data-run-edit]')) { openRunEditor(); return true; }
+  const runActionButton = target.closest('[data-run-action]');
+  if (runActionButton) { runAction(runActionButton.dataset.runAction); return true; }
+  if (target.closest('[data-run-save]')) { runAction('save-as-configuration'); return true; }
   if (target.closest('[data-open-templates]')) { openTemplates(); return true; }
   if (target.closest('[data-rescan]')) { refreshDashboard(true); return true; }
   const openBtn = target.closest('button[data-open-session]');
@@ -699,6 +763,126 @@ function closeModal() {
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
 document.getElementById('modal-close').addEventListener('click', closeModal);
+function openConfigurationEditor(configuration = null) {
+  openModal(configuration ? 'Edit configuration' : 'New session configuration',
+    '<p class="muted">Each stage needs an ID, title, instructions, and a verifiable completion criterion. IDs stay stable when stages are renamed or reordered.</p>' +
+    '<label class="setting">Configuration JSON<textarea class="txt" id="config-json" spellcheck="false"></textarea></label>' +
+    '<div class="controls"><div class="line"><button class="btn primary" id="config-save">Save configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div></div>');
+  const draft = configuration ?? {
+    name: 'New workflow',
+    stages: [{
+      title: 'Investigate',
+      instructions: 'Understand the task and inspect relevant files.',
+      completionCriterion: 'Summarize the relevant behavior and identify the required change.',
+    }],
+  };
+  document.getElementById('config-json').value = JSON.stringify(draft, null, 2);
+  document.getElementById('config-save').addEventListener('click', async () => {
+    const message = document.getElementById('config-msg');
+    try {
+      const value = JSON.parse(document.getElementById('config-json').value);
+      await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save', configuration: value }) });
+      await openConfigurations();
+    } catch (err) {
+      message.textContent = err.message;
+      message.className = 'msg err';
+    }
+  });
+}
+async function openConfigurations() {
+  openModal('Session configurations', '<p class="muted">Loading configurations…</p>');
+  try {
+    const { configurations } = await api('./configurations');
+    modalBody.innerHTML =
+      '<p class="muted">Start a pinned, ordered workflow in this session. The agent completes one stage at a time; you can edit the flow while it runs.</p>' +
+      '<div class="controls"><div class="line"><input class="txt" id="run-mission" aria-label="Run mission" placeholder="Mission (optional; defaults to configuration name)" />' +
+      '<button class="btn primary" id="config-new">New configuration</button></div></div>' +
+      (configurations.length ? configurations.map((configuration) =>
+        '<div class="tpl"><div class="thead"><strong>' + esc(configuration.name) + '</strong><span>' +
+        '<button class="btn primary" data-config-start="' + esc(configuration.id) + '">Start</button> ' +
+        '<button class="btn" data-config-edit="' + esc(configuration.id) + '">Edit</button> ' +
+        '<button class="btn danger" data-config-delete="' + esc(configuration.id) + '">Delete</button></span></div>' +
+        '<div class="detail">Revision ' + configuration.revision + ' · ' + configuration.stages.length + ' stages: ' +
+        configuration.stages.map((stage) => esc(stage.title)).join(' → ') + '</div></div>').join('')
+        : '<p class="muted">No configurations yet. Create one to define the stages the session should run.</p>') +
+      '<div class="msg" id="config-list-msg" aria-live="polite"></div>';
+    modalBody.onclick = async (event) => {
+      const start = event.target.closest('[data-config-start]');
+      const edit = event.target.closest('[data-config-edit]');
+      const remove = event.target.closest('[data-config-delete]');
+      try {
+        if (start) {
+          const result = await api('./run', { method: 'POST', body: JSON.stringify({
+            action: 'start', configurationId: start.dataset.configStart,
+            mission: document.getElementById('run-mission').value,
+          }) });
+          lastState = { ...result, settings: lastState?.settings };
+          last = ''; paint(); closeModal();
+        } else if (edit) {
+          openConfigurationEditor(configurations.find((item) => item.id === edit.dataset.configEdit));
+        } else if (remove) {
+          await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'delete', id: remove.dataset.configDelete }) });
+          await openConfigurations();
+        } else if (event.target.id === 'config-new') {
+          openConfigurationEditor();
+        }
+      } catch (err) {
+        const message = document.getElementById('config-list-msg');
+        if (message) { message.textContent = err.message; message.className = 'msg err'; }
+      }
+    };
+  } catch (err) {
+    modalBody.innerHTML = '<p class="msg err">' + esc(err.message) + '</p>';
+  }
+}
+async function openRunEditor() {
+  try {
+    const { run } = await api('./run');
+    if (!run) throw new Error('There is no configured run to edit.');
+    openModal('Edit active flow',
+      '<p class="muted">Edit instructions, criteria, and unfinished stages. Completed stages and their evidence are immutable. Changes apply before the next stage attempt.</p>' +
+      '<label class="setting">Ordered stages JSON<textarea class="txt" id="run-stages" spellcheck="false"></textarea></label>' +
+      '<div class="controls"><div class="line"><button class="btn primary" id="run-edit-save">Apply flow revision</button><span class="msg" id="run-edit-msg" aria-live="polite"></span></div></div>');
+    document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion }) => ({
+      id, title, instructions, completionCriterion,
+    })), null, 2);
+    document.getElementById('run-edit-save').addEventListener('click', async () => {
+      const message = document.getElementById('run-edit-msg');
+      try {
+        const stages = JSON.parse(document.getElementById('run-stages').value);
+        const result = await api('./run', { method: 'POST', body: JSON.stringify({ action: 'edit', stages }) });
+        lastState = { ...result, settings: lastState?.settings }; last = ''; paint(); closeModal();
+      } catch (err) {
+        message.textContent = err.message; message.className = 'msg err';
+      }
+    });
+  } catch (err) {
+    openModal('Edit active flow', '<p class="msg err">' + esc(err.message) + '</p>');
+  }
+}
+async function runAction(action) {
+  if (action === 'save-as-configuration') {
+    openModal('Save flow as configuration',
+      '<div class="controls"><input class="txt" id="run-config-name" aria-label="Configuration name" placeholder="Configuration name" />' +
+      '<div class="line"><button class="btn primary" id="run-config-save">Save</button><span class="msg" id="run-config-msg" aria-live="polite"></span></div></div>');
+    document.getElementById('run-config-save').addEventListener('click', async () => {
+      const message = document.getElementById('run-config-msg');
+      try {
+        await api('./run', { method: 'POST', body: JSON.stringify({
+          action, name: document.getElementById('run-config-name').value,
+        }) });
+        await openConfigurations();
+      } catch (err) { message.textContent = err.message; message.className = 'msg err'; }
+    });
+    return;
+  }
+  try {
+    const result = await api('./run', { method: 'POST', body: JSON.stringify({ action }) });
+    lastState = { ...result, settings: lastState?.settings }; last = ''; paint();
+  } catch (err) {
+    openModal('Configured run', '<p class="msg err">' + esc(err.message) + '</p>');
+  }
+}
 async function openTemplates() {
   openModal('Mission templates', '<p class="muted">Loading templates…</p>');
   let list = [];
@@ -734,6 +918,7 @@ async function openTemplates() {
   };
 }
 document.getElementById('templates-btn').addEventListener('click', (e) => { e.stopPropagation(); openTemplates(); });
+document.getElementById('configurations-btn').addEventListener('click', (e) => { e.stopPropagation(); openConfigurations(); });
 async function openExport() {
   openModal('Export flow',
     '<div class="controls"><div class="line"><select class="txt" id="ex-scope" aria-label="Export scope"><option value="mission">Current Mission</option><option value="session"' +

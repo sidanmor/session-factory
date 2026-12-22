@@ -18,6 +18,8 @@ Tools:
 | `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`). Unchanged step titles keep their status on revisions. Set `newMission: true` for a distinct goal to archive the previous plan. |
 | `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`), `blocked` (needs `note`) or `skipped` (no longer needed; excluded from progress). |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
+| `mission_flow_complete_configured_stage` | Complete the active configured stage using its exact stage/attempt IDs and concrete evidence. |
+| `mission_flow_suggest_configured_run_edit` | Propose (but never apply) an edit to a configured run; the user approves or rejects it in the canvas. |
 
 The **Session Flow** canvas has per-canvas Current Mission/Full Session and List/Graph switches.
 The **Default flow** and **Default view** settings control the initial selection for newly opened
@@ -49,6 +51,16 @@ before your final answer**:
 If a turn ends while the plan is still a draft, the extension sends one
 `[Session Factory] …` follow-up asking for the steps; do only that and stop, without repeating
 the previous answer. Rules below still apply: never mark a step done without verification.
+
+## Configured runs
+
+When the reminder says a **configured run** is active, Session Factory owns the ordered flow and
+dispatches one stage at a time. Carry out only the current stage, verify its completion criterion,
+and call `mission_flow_complete_configured_stage` with the exact IDs and evidence in the stage
+prompt. Do not edit the checklist with `mission_flow_set_plan` or `mission_flow_update_step`, and
+do not start the next stage yourself. If the flow needs to change, use
+`mission_flow_suggest_configured_run_edit`; it remains a proposal until the user approves it in
+Session Flow. Normal manual mission flows continue to follow the rules below.
 
 ## Every turn
 

@@ -24,7 +24,7 @@
 //   test/            node:test suite
 
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
@@ -35,20 +35,35 @@ import {
     carryLinks,
     childIds,
     contextReminder,
+    completeConfiguredStage,
+    confirmConfiguredDispatch,
     createDraft,
+    editConfiguredRun,
     loadState,
     missionFilePath,
     needsPlan,
+    pauseConfiguredRun,
+    prepareConfiguredStage,
     recordChild,
     recordChildReport,
     recordPrompt,
     recordReply,
     recordToolActivity,
     recordTurnEnd,
+    recoverConfiguredRun,
+    resolveConfiguredRunSuggestion,
+    resumeConfiguredRun,
+    requestConfiguredRunPause,
+    requestConfiguredRunRestart,
+    settleConfiguredRunTurn,
     saveState,
     setBlocker,
     setParent,
     setPlan,
+    shouldProcessSessionIdle,
+    startConfiguredRun,
+    stopConfiguredRun,
+    suggestConfiguredRunEdit,
     summarize,
     summarizeSession,
     updateStep,
@@ -57,6 +72,7 @@ import { SCOPES, VIEWS, loadSettings, saveSettings } from "./settings.mjs";
 import { renderPage } from "./canvas-page.mjs";
 import { extractActivity, hasActivity } from "./activity.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
+import { deleteConfiguration, findConfiguration, listConfigurations, saveConfiguration } from "./configurations.mjs";
 import { exportFlow } from "./export.mjs";
 import { scanSessions } from "./dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
@@ -64,6 +80,7 @@ import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
 const NUDGE_PREFIX = "[Session Factory]";
 const ASK_PREFIX = "[Session Flow]";
+const RUN_PREFIX = "[Session Factory run]";
 const ASK_ACTIONS = {
     continue: (n, title) => `Continue working on step ${n}: "${title}". Keep the mission flow updated.`,
     verify: (n, title) => `Verify step ${n}: "${title}". Check the real state (files, tests, git); if it is complete, mark it done with evidence, otherwise say what is missing.`,
@@ -78,6 +95,11 @@ const ASK_ACTIONS = {
 
 let session; // assigned once joinSession resolves
 const servers = new Map(); // canvas instanceId -> { server, url }
+let activeRunMessageId = null;
+let lastRootAssistantMessageId = null;
+let autopilotStopped = false;
+let runDispatchPending = false;
+const dispatchingAttempts = new Set();
 
 // Serialize all read-modify-write cycles so hooks, events and tools never race.
 let queue = Promise.resolve();
@@ -117,6 +139,16 @@ function asToolResult(state, headline) {
     ];
     if (s.turn?.lastOutcome && s.turn.lastOutcome !== "completed") {
         lines.push(`Previous turn outcome: ${s.turn.lastOutcome}`);
+    }
+    if (s.run) {
+        lines.push(`Configured run: ${s.run.configurationName}, flow revision ${s.run.revision}, status ${s.run.status}.`);
+        if (s.run.pauseReason) lines.push(`Pause reason: ${s.run.pauseReason}`);
+        const stage = s.run.stages.find((item) => item.id === s.run.currentStageId);
+        if (stage) {
+            const snapshot = stage.dispatchSnapshot ?? stage;
+            lines.push(`Current configured stage ID: ${stage.id}; attempt ID: ${stage.attemptId ?? "not dispatched yet"}.`);
+            lines.push(`Completion criterion: ${snapshot.completionCriterion}`);
+        }
     }
     return lines.join("\n");
 }
@@ -182,7 +214,12 @@ const tools = [
             required: ["step", "status"],
         },
         handler: toolHandler(async (ws, args) => {
-            const next = await withState(ws, (cur) => updateStep(cur, args));
+            const next = await withState(ws, (cur) => {
+                if (cur?.run && ["running", "paused"].includes(cur.run.status)) {
+                    throw new MissionFlowError("A configured run owns this flow. Report completion with mission_flow_complete_configured_stage.");
+                }
+                return updateStep(cur, args);
+            });
             return asToolResult(next, `Step ${args.step} updated.`);
         }),
     },
@@ -199,8 +236,59 @@ const tools = [
             required: ["reason"],
         },
         handler: toolHandler(async (ws, args) => {
-            const next = await withState(ws, (cur) => setBlocker(cur, args));
+            const next = await withState(ws, (cur) => {
+                if (cur?.run && ["running", "paused"].includes(cur.run.status)) {
+                    throw new MissionFlowError("Use the configured run controls to pause or stop this flow.");
+                }
+                return setBlocker(cur, args);
+            });
             return asToolResult(next, args.reason ? "Blocker recorded." : "Blocker cleared.");
+        }),
+    },
+    {
+        name: "mission_flow_complete_configured_stage",
+        description:
+            "Report completion of the active Session Factory configured stage. Call only after verifying the stage's completion criterion; include concrete evidence and the exact stage and attempt IDs supplied in the stage instructions.",
+        parameters: {
+            type: "object",
+            properties: {
+                stageId: { type: "string", description: "Exact stable ID of the active stage." },
+                attemptId: { type: "string", description: "Exact ID of this stage attempt." },
+                evidence: { type: "string", description: "Concrete verification evidence for the completion criterion." },
+            },
+            required: ["stageId", "attemptId", "evidence"],
+        },
+        handler: toolHandler(async (ws, args) => {
+            const next = await withState(ws, (cur) => completeConfiguredStage(cur, args));
+            return asToolResult(next, "Configured stage completion recorded.");
+        }),
+    },
+    {
+        name: "mission_flow_suggest_configured_run_edit",
+        description:
+            "Propose a change to the current configured flow. This never changes the run; the user must approve or reject the proposal in Session Flow.",
+        parameters: {
+            type: "object",
+            properties: {
+                stages: {
+                    type: "array",
+                    items: {
+                        type: "object",
+                        properties: {
+                            id: { type: "string" },
+                            title: { type: "string" },
+                            instructions: { type: "string" },
+                            completionCriterion: { type: "string" },
+                        },
+                        required: ["id", "title", "instructions", "completionCriterion"],
+                    },
+                },
+            },
+            required: ["stages"],
+        },
+        handler: toolHandler(async (ws, args) => {
+            const next = await withState(ws, (cur) => suggestConfiguredRunEdit(cur, args.stages));
+            return asToolResult(next, "Flow edit proposed; it is not active until the user approves it.");
         }),
     },
 ];
@@ -213,7 +301,7 @@ async function readUserRequests(s) {
         .filter((e) => e.type === "user.message" && !e.agentId)
         .filter((e) => (!e.data?.source || e.data.source === "user") && !e.data?.isAutopilotContinuation)
         .map((e) => ({ at: e.timestamp, text: String(e.data?.content ?? "") }))
-        .filter(({ text }) => text.trim() && !text.startsWith(NUDGE_PREFIX));
+        .filter(({ text }) => text.trim() && !text.startsWith(NUDGE_PREFIX) && !text.startsWith(RUN_PREFIX));
 }
 
 let requestsCache;
@@ -256,7 +344,7 @@ async function ensureDraft(s, currentPrompt) {
 // exists, so sessions that never use the mission flow get no state file.
 async function trackPrompt(prompt) {
     const ws = workspaceOrNull(session);
-    if (!ws || String(prompt ?? "").startsWith(NUDGE_PREFIX)) return undefined;
+    if (!ws || String(prompt ?? "").startsWith(NUDGE_PREFIX) || String(prompt ?? "").startsWith(RUN_PREFIX)) return undefined;
     const { autoMissionFlow: auto } = await loadSettings();
     const next = auto
         ? await ensureDraft(session, prompt)
@@ -295,7 +383,72 @@ async function autoOpenCanvas(s) {
     }
 }
 
+function configuredStagePrompt(run, stage) {
+    const snapshot = stage.dispatchSnapshot ?? stage;
+    return [
+        `${RUN_PREFIX} ${run.configurationName}, flow revision ${run.revision}.`,
+        `Stage ID: ${stage.id}`,
+        `Attempt ID: ${stage.attemptId}`,
+        `Stage: ${snapshot.title}`,
+        `Instructions: ${snapshot.instructions}`,
+        `Completion criterion: ${snapshot.completionCriterion}`,
+        "Carry out only this stage. Verify the completion criterion, then call mission_flow_complete_configured_stage with the exact stageId and attemptId above and concrete evidence. If it cannot be completed, explain the blocker and do not claim completion. Do not start another stage; Session Factory will dispatch it.",
+        "If the flow should change, call mission_flow_suggest_configured_run_edit with the full ordered stages and stable IDs. The suggestion will not take effect unless the user approves it.",
+    ].join("\n");
+}
+
+async function dispatchConfiguredStage(s, attemptId = randomUUID(), { alreadyPrepared = false } = {}) {
+    const ws = workspaceOrNull(s);
+    if (!ws || dispatchingAttempts.has(attemptId)) return;
+    dispatchingAttempts.add(attemptId);
+    runDispatchPending = true;
+    let prepared;
+    try {
+        prepared = await withState(ws, (cur) => alreadyPrepared
+            ? cur
+            : prepareConfiguredStage(cur, attemptId));
+        const run = prepared?.run;
+        const stage = run?.stages?.find((item) => item.id === run.currentStageId);
+        if (!run || run.status !== "running" || !stage || stage.attemptId !== attemptId || stage.dispatchState !== "sending") return;
+        const target = session && session.sessionId === s.sessionId ? session : s;
+        activeRunMessageId = null;
+        activeRunMessageId = await target.send({ prompt: configuredStagePrompt(run, stage) });
+        runDispatchPending = false;
+        await withState(ws, (cur) => confirmConfiguredDispatch(cur, attemptId));
+    } catch (err) {
+        runDispatchPending = false;
+        activeRunMessageId = null;
+        await withState(ws, (cur) => pauseConfiguredRun(cur, `Could not dispatch stage: ${err.message}`))
+            .catch((saveErr) => s.log(`session-factory: failed to pause configured run after dispatch error: ${saveErr.message}`, { level: "warning" }));
+        await s.log(`session-factory: configured stage dispatch failed: ${err.message}`, { level: "warning" });
+    } finally {
+        runDispatchPending = false;
+        dispatchingAttempts.delete(attemptId);
+    }
+}
+
+async function handleConfiguredTurnEnd(s, outcome) {
+    const ws = workspaceOrNull(s);
+    if (!ws) return;
+    const state = await withState(ws, (cur) => settleConfiguredRunTurn(cur, outcome));
+    const run = state?.run;
+    if (!run || run.status !== "running") return;
+    const stage = run.stages.find((item) => item.id === run.currentStageId);
+    if (stage?.dispatchState === "ready") await dispatchConfiguredStage(s);
+}
+
 async function startAutomatic(s) {
+    const ws = workspaceOrNull(s);
+    if (ws) {
+        const recovered = await withState(ws, (cur) => recoverConfiguredRun(cur)).catch(async (err) => {
+            await s.log(`session-factory: could not recover configured run: ${err.message}`, { level: "warning" });
+            return null;
+        });
+        const stage = recovered?.run?.stages?.find((item) => item.id === recovered.run.currentStageId);
+        if (recovered?.run?.status === "running" && stage?.dispatchState === "ready") {
+            await dispatchConfiguredStage(s);
+        }
+    }
     const { autoMissionFlow } = await loadSettings();
     if (!autoMissionFlow) return;
     await ensureDraft(s).catch((err) =>
@@ -305,12 +458,12 @@ async function startAutomatic(s) {
 }
 
 let pendingOutcome = null;
-function trackTurnEnd(outcome, detail) {
+async function trackTurnEnd(outcome, detail) {
     const ws = workspaceOrNull(session);
     if (!ws) return;
-    withState(ws, (cur) =>
+    await withState(ws, (cur) =>
         cur?.mission && cur.turn?.state === "running" ? recordTurnEnd(cur, { outcome, detail }) : cur,
-    ).catch((err) => session?.log(`session-factory: failed to record turn end: ${err.message}`, { level: "warning" }));
+    );
 }
 
 // True when `event` is this session's first conversational message, i.e. the
@@ -419,7 +572,7 @@ async function startServer(getSession) {
             const ws = workspaceOrNull(live);
             const url = new URL(req.url ?? "/", "http://127.0.0.1");
             const authorized = req.headers["x-session-factory-token"] === token;
-            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/export", "/dashboard", "/open-session"];
+            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session"];
             if (protectedRoutes.includes(url.pathname) && !authorized) {
                 sendJson(403, { error: "forbidden" });
                 return;
@@ -482,6 +635,71 @@ async function startServer(getSession) {
                     }
                 }
                 return sendJson(400, { error: "Unsupported template action." });
+            }
+            if (url.pathname === "/configurations") {
+                if (req.method === "GET") return sendJson(200, { configurations: await listConfigurations() });
+                if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
+                const body = await readJsonBody(req, 180000);
+                try {
+                    if (body.action === "save") return sendJson(200, { configuration: await saveConfiguration(body.configuration) });
+                    if (body.action === "delete") return sendJson(200, { deleted: await deleteConfiguration(String(body.id ?? "")) });
+                } catch (err) {
+                    return sendJson(400, { error: err.message });
+                }
+                return sendJson(400, { error: "Unsupported configuration action." });
+            }
+            if (url.pathname === "/run") {
+                const current = ws ? await loadState(missionFilePath(ws)) : null;
+                if (req.method === "GET") return sendJson(200, { run: current?.run ?? null });
+                if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
+                if (!ws || !live) return sendJson(400, { error: "This session has no workspace." });
+                const body = await readJsonBody(req, 180000);
+                let next;
+                let dispatchAttemptId;
+                try {
+                    if (body.action === "start") {
+                        const configuration = await findConfiguration(String(body.configurationId ?? ""));
+                        if (!configuration) return sendJson(400, { error: "Unknown configuration." });
+                        dispatchAttemptId = randomUUID();
+                        next = await withState(ws, (cur) => startConfiguredRun(cur, configuration, {
+                            mission: body.mission,
+                            runId: randomUUID(),
+                            attemptId: dispatchAttemptId,
+                        }));
+                    } else if (body.action === "edit") {
+                        next = await withState(ws, (cur) => editConfiguredRun(cur, body.stages));
+                    } else if (body.action === "accept-suggestion" || body.action === "reject-suggestion") {
+                        next = await withState(ws, (cur) =>
+                            resolveConfiguredRunSuggestion(cur, body.action === "accept-suggestion"));
+                    } else if (body.action === "pause") {
+                        next = await withState(ws, (cur) => requestConfiguredRunPause(cur));
+                    } else if (body.action === "resume") {
+                        dispatchAttemptId = randomUUID();
+                        next = await withState(ws, (cur) => resumeConfiguredRun(cur, dispatchAttemptId));
+                    } else if (body.action === "restart") {
+                        next = await withState(ws, (cur) => requestConfiguredRunRestart(cur));
+                    } else if (body.action === "stop") {
+                        next = await withState(ws, (cur) => stopConfiguredRun(cur));
+                    } else if (body.action === "save-as-configuration") {
+                        const run = current?.run;
+                        if (!run) return sendJson(400, { error: "There is no configured run to save." });
+                        const configuration = await saveConfiguration({
+                            name: body.name,
+                            stages: run.stages.map(({ id, title, instructions, completionCriterion }) => ({
+                                id, title, instructions, completionCriterion,
+                            })),
+                        });
+                        return sendJson(200, { configuration });
+                    } else {
+                        return sendJson(400, { error: "Unsupported run action." });
+                    }
+                } catch (err) {
+                    if (userError(err)) return;
+                    throw err;
+                }
+                if (dispatchAttemptId) await dispatchConfiguredStage(live, dispatchAttemptId, { alreadyPrepared: true });
+                const latest = dispatchAttemptId ? await loadState(missionFilePath(ws)) : next;
+                return sendJson(200, summarize(latest));
             }
             if (url.pathname === "/export") {
                 const body = req.method === "POST" ? await readJsonBody(req) : Object.fromEntries(url.searchParams);
@@ -644,15 +862,41 @@ session.on("abort", (event) => {
     if (event.agentId) return;
     pendingOutcome = { outcome: "interrupted", detail: event.data?.reason };
 });
+session.on("session.autopilot_stopped", (event) => {
+    if (event.agentId) return;
+    autopilotStopped = true;
+    const reason = event.data?.reason;
+    if (reason === "aborted") pendingOutcome = { outcome: "interrupted", detail: reason };
+    else if (reason && reason !== "task_complete") pendingOutcome = { outcome: "error", detail: reason };
+});
 session.on("session.error", (event) => {
     if (event.agentId) return;
     pendingOutcome ??= { outcome: "error", detail: event.data?.errorType };
 });
 session.on("session.idle", (event) => {
     if (event.agentId) return;
+    const autopilotStoppedForEvent = autopilotStopped;
+    autopilotStopped = false;
     const result = pendingOutcome ?? (event.data?.aborted ? { outcome: "interrupted" } : { outcome: "completed" });
-    pendingOutcome = null;
-    trackTurnEnd(result.outcome, result.detail);
+    const ws = workspaceOrNull(session);
+    (ws ? loadState(missionFilePath(ws)) : Promise.resolve(null))
+        .then((state) => {
+            if (!shouldProcessSessionIdle(state?.run, {
+                mode: event.data?.mode,
+                autopilotStopped: autopilotStoppedForEvent,
+                dispatchPending: runDispatchPending,
+                activeRunMessageId,
+                lastRootAssistantMessageId,
+            })) {
+                pendingOutcome = null;
+                return;
+            }
+            pendingOutcome = null;
+            activeRunMessageId = null;
+            return trackTurnEnd(result.outcome, result.detail)
+                .then(() => handleConfiguredTurnEnd(session, result.outcome));
+        })
+        .catch((err) => session?.log(`session-factory: failed to advance configured run: ${err.message}`, { level: "warning" }));
 });
 
 // Per-step details: files, commands, commits and links from tool calls, and
@@ -689,6 +933,9 @@ session.on("tool.execution_complete", (event) => {
 });
 session.on("assistant.message", (event) => {
     if (event.agentId) return;
+    if (typeof event.data?.originatingMessageId === "string") {
+        lastRootAssistantMessageId = event.data.originatingMessageId;
+    }
     const content = event.data?.content;
     if (typeof content === "string" && content.trim()) recordOnActiveStep((cur) => recordReply(cur, content));
 });

@@ -15,6 +15,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, default view and default flow). |
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events. |
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
+| `.github/extensions/session-factory/configurations.mjs` | User-owned stage configurations for managed session runs. |
 | `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
 | `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
@@ -91,6 +92,24 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Templates.** *Templates* lists built-in plans (Bug fix, Feature + PR, Investigation, Refactor)
   and your own, saved from the current plan to `artifacts/templates.json`. Applying one when a
   plan exists starts a new mission and archives the current one.
+- **Configured runs.** *Configurations* lets you define reusable ordered stages, each with a
+  stable ID, instructions and a completion criterion. Configurations are saved globally in
+  `$COPILOT_HOME/extensions/session-factory/artifacts/configurations.json`. Starting one pins its
+  revision into this session's flow state; later edits to the saved configuration affect future
+  runs only. Session Factory sends one stage at a time through the joined session and advances only
+  after `mission_flow_complete_configured_stage` receives the matching stage/attempt IDs and
+  evidence. The agent can propose a flow change, but it does not take effect until the user
+  approves it in the canvas.
+- **Live flow edits.** During a run, *Edit flow* allows changes to the active and future stages.
+  Completed stages and their evidence are immutable. Changes create a run revision and apply to
+  the next stage attempt; an already-sent attempt retains its original instruction snapshot.
+  Stages keep their IDs when renamed or reordered, and each dispatched stage records the flow
+  revision it used. *Restart stage* invalidates the current attempt at the next turn boundary
+  and then sends a new attempt with the latest flow. Pausing also takes effect after the current
+  attempt; stopping prevents further dispatch but cannot cancel an agent turn already in progress.
+- **Recovery.** If the extension restarts while a stage may have been sent, the run pauses rather
+  than replaying uncertain work. The user can inspect the session and explicitly resume/retry.
+  A normal manual mission flow remains unchanged and is not automatically executed.
 - **Export.** *Export* produces Markdown or a Mermaid flowchart for the current mission or the
   full session; copy it or save it to `files/session-factory/exports/` in the session workspace.
 - **Timeline.** A third view showing each step (or, in Full Session, each mission) as a bar from
@@ -148,15 +167,17 @@ After editing extension files, run `extensions_reload` in Copilot and check
 
 ## Limitations (MVP)
 
-- **No automatic step completion.** By design, nothing infers completion from a reply. If the
-  agent does not call the tools, the checklist does not move; the skill and the per-prompt
-  reminder are guidance, not enforcement.
-- **No hidden planner.** The SDK gives extensions no background model call, so plan steps are
-  written by the session's agent during a turn. A draft shows only the mission from the first
-  prompt until the agent's next turn builds the steps.
-- **Follow-up turn.** In automatic mode the extension may send at most one `[Session Factory]`
-  follow-up per session (via `onAgentStop`) when a turn ends with only a draft. Otherwise it never
-  sends its own prompt, so plan updates happen inside the user's turn.
+- **Manual flow completion.** A normal checklist still does not infer completion from a reply;
+  the agent must update it with evidence. Configured runs use a separate completion tool and only
+  advance on a matching attempt ID plus non-empty evidence, but that evidence is agent-reported,
+  not independently verified by the extension.
+- **No hidden planner.** Session Factory does not invent configured workflows: their stages come
+  from the user's saved configuration. Normal manual plan steps are written by the session's
+  agent during a turn. Configured stages use ordinary prompts sent through the joined session,
+  not a separate background model.
+- **Draft follow-up.** In automatic mode the extension may send at most one `[Session Factory]`
+  follow-up per session (via `onAgentStop`) when a turn ends with only a draft. Configured runs
+  separately send one prompt per stage and do not use that draft follow-up.
 - **Turn tracking is best-effort.** Outcomes come from in-process event observers. Events emitted
   while the extension is not running (e.g. during `/clear` or a reload, when extensions restart)
   are missed. A mission created mid-turn starts tracking turns from the next prompt.

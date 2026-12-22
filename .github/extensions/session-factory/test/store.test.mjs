@@ -8,10 +8,14 @@ import {
     MAX_DRAFT_PROMPTS,
     MissionFlowError,
     STALL_TURNS,
+    completeConfiguredStage,
     carryLinks,
     childIds,
+    confirmConfiguredDispatch,
     contextReminder,
     createDraft,
+    editConfiguredRun,
+    prepareConfiguredStage,
     recordChild,
     recordChildReport,
     recordReply,
@@ -21,10 +25,20 @@ import {
     needsPlan,
     recordPrompt,
     recordTurnEnd,
+    recoverConfiguredRun,
+    resolveConfiguredRunSuggestion,
+    resumeConfiguredRun,
+    requestConfiguredRunPause,
+    requestConfiguredRunRestart,
+    settleConfiguredRunTurn,
+    shouldProcessSessionIdle,
     saveState,
     setBlocker,
     setParent,
     setPlan,
+    startConfiguredRun,
+    stopConfiguredRun,
+    suggestConfiguredRunEdit,
     summarize,
     summarizeSession,
     updateStep,
@@ -294,7 +308,7 @@ test("skipped steps are excluded from the progress total", () => {
     assert.deepEqual(summarize(s).progress, { done: 0, total: 2 });
 });
 
-test("step details drawer offers Ask Copilot actions, including a nested session, but no editing", async () => {
+test("manual step details offer Ask Copilot actions, including a nested session, but no step editor", async () => {
     const { renderPage } = await import("../canvas-page.mjs");
     const html = renderPage("test-token");
     assert.doesNotMatch(html, /Edit step|ed-status|ed-rename|ed-add|ed-remove|\.\/edit/);
@@ -310,6 +324,17 @@ test("All Sessions is a standalone toolbar button between Timeline and Templates
     assert.match(scopeSegment, /data-scope="session"/);
     assert.doesNotMatch(scopeSegment, /data-scope="dashboard"/);
     assert.match(html, /<button[^>]*id="view-timeline"[^>]*>Timeline<\/button>\s*<\/div>\s*<button[^>]*data-scope="dashboard"[^>]*>All Sessions<\/button>\s*<button[^>]*id="templates-btn"/);
+});
+test("configuration and live-run controls are present and the canvas script parses", async () => {
+    const { renderPage } = await import("../canvas-page.mjs");
+    const html = renderPage("test-token");
+    assert.match(html, /id="configurations-btn"/);
+    assert.match(html, /data-run-action="restart"/);
+    assert.match(html, /data-run-action="accept-suggestion"/);
+    assert.match(html, /Apply flow revision/);
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    assert.ok(script);
+    assert.doesNotThrow(() => new Function(script));
 });
 test("an active step stalls after turns without plan updates", () => {
     let s = updateStep(plan(), { step: 1, status: "active" });
@@ -488,4 +513,184 @@ test("Open is allowed for recorded children and sessions with a flow, nothing el
     } finally {
         await rm(root, { recursive: true, force: true });
     }
+});
+
+const config = {
+    id: "config-feature",
+    name: "Feature workflow",
+    revision: 3,
+    stages: [
+        { id: "investigate", title: "Investigate", instructions: "Inspect the existing behavior.", completionCriterion: "Record the relevant files and behavior." },
+        { id: "implement", title: "Implement", instructions: "Make the requested change.", completionCriterion: "Change is implemented and focused tests pass." },
+        { id: "verify", title: "Verify", instructions: "Run the focused checks.", completionCriterion: "Report the exact successful command and result." },
+    ],
+};
+
+test("configured run pins stages and advances only on a matching evidence report", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-1", attemptId: "attempt-1" });
+    assert.equal(state.run.configurationRevision, 3);
+    assert.equal(state.run.revision, 1);
+    assert.equal(state.run.stages[0].dispatchState, "sending");
+    assert.equal(state.steps[0].stageId, "investigate");
+    state = confirmConfiguredDispatch(state, "attempt-1");
+    assert.equal(state.run.stages[0].dispatchState, "sent");
+    assert.equal(state.run.stages[0].dispatchRevision, 1);
+    assert.throws(() => completeConfiguredStage(state, {
+        stageId: "investigate", attemptId: "stale-attempt", evidence: "Verified files",
+    }), MissionFlowError);
+    state = completeConfiguredStage(state, {
+        stageId: "investigate", attemptId: "attempt-1", evidence: "Inspected src/feature.mjs and confirmed behavior.",
+    });
+    assert.equal(state.steps[0].status, "done");
+    assert.equal(state.steps[0].evidence, "Inspected src/feature.mjs and confirmed behavior.");
+    assert.equal(state.run.currentStageId, "implement");
+    assert.equal(state.run.stages[1].dispatchState, "ready");
+    assert.equal(state.run.status, "running");
+});
+
+test("live run edits preserve stable IDs and completed stage evidence", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-2", attemptId: "attempt-1" });
+    state = confirmConfiguredDispatch(state, "attempt-1");
+    state = completeConfiguredStage(state, {
+        stageId: "investigate", attemptId: "attempt-1", evidence: "Inspected existing behavior.",
+    });
+    state = prepareConfiguredStage(state, "attempt-2");
+    state = confirmConfiguredDispatch(state, "attempt-2");
+    const stages = [
+        config.stages[0],
+        { ...config.stages[1], title: "Build feature", instructions: "Implement the requested change carefully." },
+        { ...config.stages[2], title: "Validate", instructions: "Run tests, then inspect the final diff." },
+        { id: "document", title: "Document", instructions: "Update the relevant documentation.", completionCriterion: "Documentation reflects the behavior." },
+    ];
+    const edited = editConfiguredRun(state, stages);
+    assert.equal(edited.run.revision, 2);
+    assert.equal(edited.run.history[0].revision, 1);
+    assert.equal(edited.run.currentStageId, "implement");
+    assert.equal(edited.run.stages[1].title, "Build feature");
+    assert.equal(edited.run.stages[1].dispatchSnapshot.title, "Implement");
+    assert.equal(edited.steps[0].status, "done");
+    assert.equal(edited.steps[0].evidence, "Inspected existing behavior.");
+    assert.equal(edited.steps[1].status, "active");
+    assert.equal(edited.run.stages[3].status, "pending");
+    assert.throws(() => editConfiguredRun(edited, [
+        { ...stages[0], title: "Changed completed stage" }, ...stages.slice(1),
+    ]), MissionFlowError);
+    assert.throws(() => editConfiguredRun(edited, stages.slice(1)), MissionFlowError);
+});
+
+test("agent flow suggestions remain inert until user approval", () => {
+    const state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-3", attemptId: "attempt-1" });
+    const proposal = config.stages.map((stage) => ({ ...stage }));
+    proposal.push({
+        id: "document", title: "Document", instructions: "Update docs.",
+        completionCriterion: "Relevant docs are updated.",
+    });
+    const suggested = suggestConfiguredRunEdit(state, proposal);
+    assert.equal(suggested.run.revision, 1);
+    assert.equal(suggested.run.stages.length, 3);
+    assert.equal(suggested.run.suggestion.stages.length, 4);
+    const rejected = resolveConfiguredRunSuggestion(suggested, false);
+    assert.equal(rejected.run.suggestion, null);
+    assert.equal(rejected.run.stages.length, 3);
+    const accepted = resolveConfiguredRunSuggestion(suggested, true);
+    assert.equal(accepted.run.revision, 2);
+    assert.equal(accepted.run.stages.length, 4);
+});
+
+test("uncertain dispatch pauses after recovery and explicit resume creates a new attempt", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-4", attemptId: "attempt-1" });
+    state = recoverConfiguredRun(state);
+    assert.equal(state.run.status, "paused");
+    assert.match(state.run.pauseReason, /inspect the work/i);
+    state = resumeConfiguredRun(state, "attempt-2");
+    assert.equal(state.run.status, "running");
+    assert.equal(state.run.stages[0].attempt, 2);
+    assert.equal(state.run.stages[0].attemptId, "attempt-2");
+    assert.equal(state.run.stages[0].dispatchState, "sending");
+    assert.throws(() => completeConfiguredStage(state, {
+        stageId: "investigate", attemptId: "attempt-1", evidence: "Old attempt reported complete.",
+    }), MissionFlowError);
+    state = stopConfiguredRun(state);
+    assert.equal(state.run.status, "stopped");
+});
+
+test("pause takes effect after the active attempt instead of invalidating it", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-pause", attemptId: "attempt-1" });
+    state = confirmConfiguredDispatch(state, "attempt-1");
+    state = requestConfiguredRunPause(state);
+    assert.equal(state.run.status, "running");
+    assert.equal(state.run.pauseRequested, true);
+    state = completeConfiguredStage(state, {
+        stageId: "investigate", attemptId: "attempt-1", evidence: "Inspected existing behavior.",
+    });
+    assert.equal(state.run.currentStageId, "implement");
+    state = settleConfiguredRunTurn(state, "completed");
+    assert.equal(state.run.status, "paused");
+    assert.equal(state.run.stages[1].dispatchState, "ready");
+});
+
+test("a stage turn ending without its completion tool pauses instead of advancing", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-unreported", attemptId: "attempt-1" });
+    state = confirmConfiguredDispatch(state, "attempt-1");
+    state = settleConfiguredRunTurn(state, "completed");
+    assert.equal(state.run.status, "paused");
+    assert.match(state.run.pauseReason, /without a verified stage-completion report/i);
+    assert.equal(state.run.currentStageId, "investigate");
+});
+
+test("Autopilot continuation boundaries and unrelated queued turns do not settle configured runs", () => {
+    let state = startConfiguredRun(null, config, {
+        mission: "Ship feature",
+        runId: "run-idle-boundary",
+        attemptId: "attempt-1",
+    });
+    state = confirmConfiguredDispatch(state, "attempt-1");
+    const run = state.run;
+    assert.equal(shouldProcessSessionIdle(run, { mode: "autopilot" }), false);
+    assert.equal(shouldProcessSessionIdle(run, {
+        mode: "autopilot",
+        autopilotStopped: true,
+        activeRunMessageId: "configured-message",
+        lastRootAssistantMessageId: "configured-message",
+    }), true);
+    assert.equal(shouldProcessSessionIdle(run, {
+        activeRunMessageId: "configured-message",
+        lastRootAssistantMessageId: "unrelated-message",
+    }), false);
+    assert.equal(shouldProcessSessionIdle(run, { dispatchPending: true }), false);
+    assert.equal(shouldProcessSessionIdle(null, { mode: "interactive" }), true);
+});
+
+test("an interrupted turn pauses before dispatching the next stage", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-interrupted", attemptId: "attempt-1" });
+    state = confirmConfiguredDispatch(state, "attempt-1");
+    state = completeConfiguredStage(state, {
+        stageId: "investigate", attemptId: "attempt-1", evidence: "Inspected the existing behavior.",
+    });
+    state = settleConfiguredRunTurn(state, "interrupted");
+    assert.equal(state.run.status, "paused");
+    assert.equal(state.run.currentStageId, "implement");
+    assert.equal(state.run.stages[1].dispatchState, "ready");
+});
+
+test("restart invalidates the old attempt and redispatches only at the turn boundary", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-restart", attemptId: "attempt-1" });
+    state = confirmConfiguredDispatch(state, "attempt-1");
+    state = requestConfiguredRunRestart(state);
+    assert.equal(state.run.restartRequested, true);
+    assert.throws(() => completeConfiguredStage(state, {
+        stageId: "investigate", attemptId: "attempt-1", evidence: "Old attempt.",
+    }), MissionFlowError);
+    state = settleConfiguredRunTurn(state, "completed");
+    assert.equal(state.run.currentStageId, "investigate");
+    assert.equal(state.run.stages[0].dispatchState, "ready");
+    assert.equal(state.run.stages[0].attemptId, null);
+    state = prepareConfiguredStage(state, "attempt-2");
+    assert.equal(state.run.stages[0].attempt, 2);
+    assert.equal(state.run.stages[0].attemptId, "attempt-2");
+});
+
+test("manual plan edits are blocked while a configured flow owns the checklist", () => {
+    const state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-5", attemptId: "attempt-1" });
+    assert.throws(() => setPlan(state, { mission: "Changed", steps: ["Other"] }), MissionFlowError);
 });
