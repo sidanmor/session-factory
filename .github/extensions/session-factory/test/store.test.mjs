@@ -7,8 +7,12 @@ import {
     MAX_ACTIVITY,
     MAX_DRAFT_PROMPTS,
     MissionFlowError,
+    STALL_TURNS,
     contextReminder,
     createDraft,
+    editPlan,
+    recordReply,
+    recordToolActivity,
     loadState,
     missionFilePath,
     needsPlan,
@@ -261,5 +265,122 @@ test("settings default to automatic mission flow, List view and Current Mission,
         assert.deepEqual(await loadSettings(file), { autoMissionFlow: false, defaultView: "graph", defaultScope: "mission" });
     } finally {
         await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("steps record timing, the triggering prompt, replies and tool artifacts", () => {
+    let s = recordPrompt(plan(), "Build the thing", "2026-01-01T00:00:00Z");
+    s = updateStep(s, { step: 2, status: "active" }, "2026-01-01T00:01:00Z");
+    assert.equal(s.steps[1].startedAt, "2026-01-01T00:01:00Z");
+    assert.equal(s.steps[1].prompt.text, "Build the thing");
+    s = recordReply(s, "Implemented   the\nbuilder");
+    assert.equal(s.steps[1].reply.text, "Implemented the builder");
+    s = recordToolActivity(s, { files: ["a.js", "a.js", "b.js"], commits: ["abc1234"] });
+    assert.deepEqual(s.steps[1].artifacts.files.map((f) => f.value), ["a.js", "b.js"]);
+    assert.equal(recordToolActivity(s, { files: ["a.js"] }), s, "no change returns prev");
+    s = updateStep(s, { step: 2, status: "done", evidence: "tests pass" }, "2026-01-01T00:05:00Z");
+    assert.equal(s.steps[1].finishedAt, "2026-01-01T00:05:00Z");
+    s = updateStep(s, { step: 2, status: "active" }, "2026-01-01T00:06:00Z");
+    assert.equal(s.steps[1].startedAt, "2026-01-01T00:01:00Z");
+    assert.equal(s.steps[1].finishedAt, undefined);
+});
+
+test("skipped steps are excluded from the progress total", () => {
+    const s = updateStep(plan(), { step: 3, status: "skipped" });
+    assert.deepEqual(summarize(s).progress, { done: 0, total: 2 });
+});
+
+test("canvas edits add, rename, move and remove steps and keep the blocker attached", () => {
+    let s = setBlocker(plan(), { step: 2, reason: "Waiting" });
+    s = editPlan(s, { op: "add", title: "Docs", after: 1 });
+    assert.deepEqual(s.steps.map((x) => x.title), ["Design", "Docs", "Build", "Test"]);
+    assert.equal(s.blocker.step, 3);
+    s = editPlan(s, { op: "move", step: 3, direction: "up" });
+    assert.deepEqual(s.steps.map((x) => x.title), ["Design", "Build", "Docs", "Test"]);
+    assert.equal(s.blocker.step, 2);
+    s = editPlan(s, { op: "rename", step: 4, title: "Verify" });
+    assert.equal(s.steps[3].title, "Verify");
+    s = editPlan(s, { op: "remove", step: 2 });
+    assert.equal(s.blocker, null);
+    assert.throws(() => editPlan(s, { op: "status", step: 1, status: "done" }), MissionFlowError);
+    s = editPlan(s, { op: "status", step: 1, status: "done", evidence: "User: reviewed" });
+    assert.match(s.activity.at(-1).text, /by you/);
+    assert.throws(() => editPlan(s, { op: "move", step: 1, direction: "up" }), MissionFlowError);
+});
+
+test("an active step stalls after turns without plan updates", () => {
+    let s = updateStep(plan(), { step: 1, status: "active" });
+    s = recordTurnEnd(s, { outcome: "completed" });
+    for (let i = 0; i < STALL_TURNS; i++) {
+        s = recordTurnEnd(recordPrompt(s, "continue"), { outcome: "completed" });
+    }
+    assert.equal(summarize(s).stalledStep.number, 1);
+    assert.match(contextReminder(s), /Stalled: step 1/);
+    s = updateStep(s, { step: 1, status: "active" });
+    assert.equal(summarize(s).stalledStep, null);
+});
+test("tool output yields commands, commits and GitHub links; files come from edits", async () => {
+    const { extractActivity } = await import("../activity.mjs");
+    const a = extractActivity({
+        toolName: "powershell",
+        command: "git commit -m x",
+        fileEdits: [{ kind: "edit", path: "C:\\repo\\a.js" }],
+        resultText: "[feature/x 1a2b3c4] Add x\nhttps://github.com/o/r/pull/12 https://github.com/o/r/pull/12",
+    });
+    assert.deepEqual(a, {
+        files: ["C:\\repo\\a.js"],
+        commands: ["git commit -m x"],
+        commits: ["1a2b3c4"],
+        links: ["https://github.com/o/r/pull/12"],
+    });
+    assert.deepEqual(extractActivity({ toolName: "view", command: "ignored" }).commands, []);
+});
+
+test("export renders markdown checklists and mermaid flows for both scopes", async () => {
+    const { exportFlow } = await import("../export.mjs");
+    let s = updateStep(plan(), { step: 1, status: "done", evidence: "ok" });
+    s = setPlan(s, { mission: "Second", steps: ["Only"], newMission: true });
+    const summary = summarizeSession(s, []);
+    const md = exportFlow({ scope: "session", format: "markdown" }, summary);
+    assert.match(md, /## 1\. Ship feature/);
+    assert.match(md, /- \[x\] 1\. Design — ok/);
+    assert.match(md, /## 2\. Second \(current\)/);
+    assert.doesNotMatch(exportFlow({ scope: "mission" }, summary), /Ship feature/);
+    const mmd = exportFlow({ scope: "session", format: "mermaid" }, summary);
+    assert.match(mmd, /^flowchart TD/);
+    assert.match(mmd, /class m0s1 done/);
+});
+
+test("templates list built-ins and save user templates by name", async () => {
+    const { listTemplates, saveUserTemplate, deleteUserTemplate } = await import("../templates.mjs");
+    const dir = await mkdtemp(join(tmpdir(), "sf-tpl-"));
+    const file = join(dir, "templates.json");
+    try {
+        assert.ok((await listTemplates(file)).some((t) => t.id === "bug-fix" && t.builtIn));
+        const saved = await saveUserTemplate({ name: "My Flow", steps: ["A", " ", "B"] }, file);
+        assert.deepEqual(saved.steps, ["A", "B"]);
+        await saveUserTemplate({ name: "My Flow", steps: ["C"] }, file);
+        const mine = (await listTemplates(file)).filter((t) => !t.builtIn);
+        assert.deepEqual(mine.map((t) => t.steps), [["C"]]);
+        assert.equal(await deleteUserTemplate(saved.id, file), true);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("dashboard scan finds sessions with mission files, newest first", async () => {
+    const { scanSessions } = await import("../dashboard.mjs");
+    const root = await mkdtemp(join(tmpdir(), "sf-dash-"));
+    try {
+        await mkdir(join(root, "empty"));
+        await saveState(missionFilePath(join(root, "old")), { ...plan(), updatedAt: "2026-01-01T00:00:00Z" });
+        await saveState(missionFilePath(join(root, "new")), { ...plan(), updatedAt: "2026-02-01T00:00:00Z" });
+        await writeFile(join(root, "new", "workspace.yaml"), "id: new\nname: Newest session\n");
+        const { sessions } = await scanSessions(root, { currentSessionId: "new", force: true });
+        assert.deepEqual(sessions.map((s) => s.id), ["new", "old"]);
+        assert.equal(sessions[0].name, "Newest session");
+        assert.equal(sessions[0].current, true);
+    } finally {
+        await rm(root, { recursive: true, force: true });
     }
 });

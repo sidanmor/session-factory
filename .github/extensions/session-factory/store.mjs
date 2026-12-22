@@ -6,10 +6,14 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export const STATE_VERSION = 1;
-export const STEP_STATUSES = ["pending", "active", "done", "blocked"];
+export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"];
 export const TURN_OUTCOMES = ["completed", "interrupted", "error"];
 export const MAX_ACTIVITY = 40;
+export const STALL_TURNS = 3;
+export const EDIT_OPS = ["add", "rename", "move", "remove", "status"];
 const MAX_PROMPT_CHARS = 120;
+const MAX_REPLY_CHARS = 240;
+const ARTIFACT_LIMITS = { files: 30, commands: 10, commits: 10, links: 10 };
 
 export function missionFilePath(workspacePath) {
     return join(workspacePath, "files", "session-factory", "mission-flow.json");
@@ -102,6 +106,7 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     if (archive) {
         state.pastMissions = [...(prev.pastMissions ?? []), missionSnapshot(prev)];
         state.turn.state = prev.turn.state;
+        if (prev.lastPrompt) state.lastPrompt = prev.lastPrompt;
     }
     delete state.draft;
     const previous = new Map(state.steps.map((s) => [s.title.toLowerCase(), s]));
@@ -119,6 +124,7 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     }
     const actives = state.steps.filter((s) => s.status === "active");
     for (const s of actives.slice(1)) s.status = "pending";
+    if (actives[0]) startTiming(state, actives[0], now);
     touchPlan(
         state,
         isRevision ? `Plan revised: ${state.steps.length} steps` : `Plan set: ${state.steps.length} steps`,
@@ -131,7 +137,7 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
  * Change one step's status. Completion requires concrete evidence: callers
  * must never mark a step done purely because a reply claims it is done.
  */
-export function updateStep(prev, { step, status, evidence, note }, now = new Date().toISOString()) {
+export function updateStep(prev, { step, status, evidence, note, by }, now = new Date().toISOString()) {
     if (!prev || prev.steps.length === 0) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
     if (!STEP_STATUSES.includes(status)) {
         throw new MissionFlowError(`status must be one of ${STEP_STATUSES.join(", ")}.`);
@@ -162,6 +168,10 @@ export function updateStep(prev, { step, status, evidence, note }, now = new Dat
 
     target.status = status;
     target.updatedAt = now;
+    target.idleTurns = 0;
+    if (status === "active") startTiming(state, target, now);
+    if (status === "done" || status === "skipped") target.finishedAt = now;
+    else delete target.finishedAt;
     if (cleanEvidence) target.evidence = cleanEvidence;
     if (cleanNote) target.note = cleanNote;
     if (status !== "done") delete target.evidence;
@@ -172,8 +182,106 @@ export function updateStep(prev, { step, status, evidence, note }, now = new Dat
         state.blocker = null;
     }
 
-    touchPlan(state, `Step ${i + 1} → ${status}: ${target.title}`, now);
+    touchPlan(state, `Step ${i + 1} → ${status}${by === "user" ? " (by you)" : ""}: ${target.title}`, now);
     return state;
+}
+
+function startTiming(state, step, now) {
+    step.startedAt ??= now;
+    if (!step.prompt && state.lastPrompt) step.prompt = state.lastPrompt;
+}
+
+function remapBlocker(state, mapIndex) {
+    if (!state.blocker?.step) return;
+    const next = mapIndex(state.blocker.step - 1);
+    state.blocker = next === null ? null : { ...state.blocker, step: next + 1 };
+}
+
+/**
+ * Edit the current plan from the canvas. User edits go through the same
+ * validation as agent updates (done still needs evidence, blocked a note).
+ */
+export function editPlan(prev, edit, now = new Date().toISOString()) {
+    if (!prev?.mission || prev.steps.length === 0) {
+        throw new MissionFlowError("No mission plan exists yet; set a plan first.");
+    }
+    const { op } = edit ?? {};
+    if (!EDIT_OPS.includes(op)) throw new MissionFlowError(`op must be one of ${EDIT_OPS.join(", ")}.`);
+    if (op === "status") return updateStep(prev, { ...edit, by: "user" }, now);
+
+    const state = clone(prev);
+    if (op === "add") {
+        const title = oneLine(edit.title, 200);
+        if (!title) throw new MissionFlowError("A new step needs a title.");
+        const at = edit.after === undefined || edit.after === null ? state.steps.length : stepIndex(state, edit.after) + 1;
+        state.steps.splice(at, 0, { title, status: "pending", updatedAt: now });
+        remapBlocker(state, (i) => (i >= at ? i + 1 : i));
+        touchPlan(state, `Step ${at + 1} added by you: ${title}`, now);
+        return state;
+    }
+    const i = stepIndex(state, edit.step);
+    const target = state.steps[i];
+    if (op === "rename") {
+        const title = oneLine(edit.title, 200);
+        if (!title) throw new MissionFlowError("A step title cannot be empty.");
+        target.title = title;
+        target.updatedAt = now;
+        touchPlan(state, `Step ${i + 1} renamed by you: ${title}`, now);
+    } else if (op === "move") {
+        const j = edit.direction === "up" ? i - 1 : edit.direction === "down" ? i + 1 : -1;
+        if (j < 0 || j >= state.steps.length) throw new MissionFlowError("The step cannot move further in that direction.");
+        [state.steps[i], state.steps[j]] = [state.steps[j], state.steps[i]];
+        remapBlocker(state, (k) => (k === i ? j : k === j ? i : k));
+        touchPlan(state, `Step moved by you to position ${j + 1}: ${target.title}`, now);
+    } else if (op === "remove") {
+        if (state.steps.length === 1) throw new MissionFlowError("A plan needs at least one step.");
+        state.steps.splice(i, 1);
+        remapBlocker(state, (k) => (k === i ? null : k > i ? k - 1 : k));
+        touchPlan(state, `Step ${i + 1} removed by you: ${target.title}`, now);
+    }
+    return state;
+}
+
+/** Attach the latest root-agent reply excerpt to the active step. */
+export function recordReply(prev, text, now = new Date().toISOString()) {
+    const i = prev?.steps?.findIndex((s) => s.status === "active") ?? -1;
+    const excerpt = oneLine(text, MAX_REPLY_CHARS);
+    if (i < 0 || !excerpt) return prev;
+    const state = clone(prev);
+    state.steps[i].reply = { at: now, text: excerpt };
+    return state;
+}
+
+/**
+ * Attach files, commands, commits and links produced while a step is active.
+ * Returns `prev` unchanged when there is no active step or nothing new.
+ */
+export function recordToolActivity(prev, activity, now = new Date().toISOString()) {
+    const i = prev?.steps?.findIndex((s) => s.status === "active") ?? -1;
+    if (i < 0) return prev;
+    const state = clone(prev);
+    const artifacts = (state.steps[i].artifacts ??= {});
+    let changed = false;
+    for (const [kind, limit] of Object.entries(ARTIFACT_LIMITS)) {
+        for (const raw of activity?.[kind] ?? []) {
+            const value = oneLine(raw, kind === "commands" ? 160 : 300);
+            if (!value) continue;
+            const list = (artifacts[kind] ??= []);
+            const existing = list.findIndex((entry) => entry.value === value);
+            if (existing >= 0 && kind !== "commands") continue;
+            if (existing >= 0) list.splice(existing, 1);
+            list.push({ at: now, value });
+            if (list.length > limit) list.splice(0, list.length - limit);
+            changed = true;
+        }
+    }
+    return changed ? state : prev;
+}
+
+/** The active step once it has gone STALL_TURNS turns without a plan update. */
+export function stalledStep(state) {
+    const active = activeStep(state);
+    return active && (active.idleTurns ?? 0) >= STALL_TURNS ? active : null;
 }
 
 /** Set a mission-level blocker (or clear it with an empty reason). */
@@ -241,7 +349,9 @@ export function needsPlan(state) {
 export function recordPrompt(prev, prompt, now = new Date().toISOString()) {
     const state = clone(prev);
     state.turn = { ...state.turn, state: "running", planChangedThisTurn: false };
-    addActivity(state, "prompt", promptText(prompt, MAX_PROMPT_CHARS) || "(empty prompt)", now);
+    const text = promptText(prompt, MAX_PROMPT_CHARS) || "(empty prompt)";
+    state.lastPrompt = { at: now, text };
+    addActivity(state, "prompt", text, now);
     state.updatedAt = now;
     return state;
 }
@@ -254,6 +364,10 @@ export function recordTurnEnd(prev, { outcome, detail }, now = new Date().toISOS
     if (!TURN_OUTCOMES.includes(outcome)) throw new MissionFlowError(`Unknown turn outcome ${outcome}.`);
     const state = clone(prev);
     const active = activeStep(state);
+    if (active && outcome === "completed") {
+        const step = state.steps[active.number - 1];
+        step.idleTurns = state.turn.planChangedThisTurn ? 0 : (step.idleTurns ?? 0) + 1;
+    }
     let text = `Turn ${outcome}`;
     if (detail) text += ` (${oneLine(detail, 80)})`;
     text += state.turn.planChangedThisTurn ? " — plan updated" : " — no plan change";
@@ -272,7 +386,7 @@ export function activeStep(state) {
 }
 
 export function progress(state) {
-    const total = state?.steps?.length ?? 0;
+    const total = state?.steps?.filter((s) => s.status !== "skipped").length ?? 0;
     const done = state?.steps?.filter((s) => s.status === "done").length ?? 0;
     return { done, total };
 }
@@ -284,6 +398,8 @@ function missionSnapshot(state) {
         blocker: state.blocker,
         progress: progress(state),
         draft: !!state.draft,
+        startedAt: state.planCreatedAt ?? state.createdAt,
+        updatedAt: state.updatedAt,
     };
 }
 
@@ -300,6 +416,7 @@ export function summarizeSession(state, prompts) {
         currentMission,
         progress: sessionProgress,
         activeStep: activeStep(state),
+        stalledStep: stalledStep(state),
         requests: prompts.map(({ at, text }) => ({ at, text: promptText(text, MAX_PROMPT_CHARS) }))
             .filter(({ text }) => text),
     };
@@ -314,9 +431,9 @@ export function summarize(state) {
         exists: true,
         ...missionSnapshot(state),
         activeStep: activeStep(state),
+        stalledStep: stalledStep(state),
         turn: state.turn,
         activity: state.activity,
-        updatedAt: state.updatedAt,
     };
 }
 
@@ -346,6 +463,12 @@ export function contextReminder(state, { auto = false } = {}) {
         lines.push(`Progress: ${done}/${total} done. Active step: ${active ? `${active.number}. ${active.title}` : "none"}.`);
     }
     if (state.blocker) lines.push(`Blocker: ${state.blocker.reason}`);
+    const stalled = stalledStep(state);
+    if (stalled) {
+        lines.push(
+            `Stalled: step ${stalled.number} has been active for ${stalled.idleTurns} turns without a plan update. Finish it, mark it blocked with a note, or revise the plan.`,
+        );
+    }
     if (state.turn?.lastOutcome && state.turn.lastOutcome !== "completed") {
         lines.push(`Previous turn ended: ${state.turn.lastOutcome}; re-check the active step before continuing.`);
     }

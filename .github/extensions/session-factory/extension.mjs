@@ -23,17 +23,22 @@
 //   test/            node:test suite
 
 import { randomBytes } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { dirname, join } from "node:path";
 import { joinSession, createCanvas } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
 import {
     MissionFlowError,
     contextReminder,
     createDraft,
+    editPlan,
     loadState,
     missionFilePath,
     needsPlan,
     recordPrompt,
+    recordReply,
+    recordToolActivity,
     recordTurnEnd,
     saveState,
     setBlocker,
@@ -44,9 +49,19 @@ import {
 } from "./store.mjs";
 import { SCOPES, VIEWS, loadSettings, saveSettings } from "./settings.mjs";
 import { renderPage } from "./canvas-page.mjs";
+import { extractActivity, hasActivity } from "./activity.mjs";
+import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
+import { exportFlow } from "./export.mjs";
+import { scanSessions } from "./dashboard.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
 const NUDGE_PREFIX = "[Session Factory]";
+const ASK_PREFIX = "[Session Flow]";
+const ASK_ACTIONS = {
+    continue: (n, title) => `Continue working on step ${n}: "${title}". Keep the mission flow updated.`,
+    verify: (n, title) => `Verify step ${n}: "${title}". Check the real state (files, tests, git); if it is complete, mark it done with evidence, otherwise say what is missing.`,
+    explain: (n, title) => `Explain the status of step ${n}: "${title}" — what was done, what is left, and any risks. Do not change code.`,
+};
 
 let session; // assigned once joinSession resolves
 const servers = new Map(); // canvas instanceId -> { server, url }
@@ -142,12 +157,12 @@ const tools = [
     {
         name: "mission_flow_update_step",
         description:
-            "Set one step's status (pending | active | done | blocked). Only one step is active at a time. `done` REQUIRES `evidence` describing what you verified (tests run, file inspected, command output); never mark done just because a reply or summary claims it. `blocked` requires a `note`.",
+            "Set one step's status (pending | active | done | blocked | skipped). Only one step is active at a time. `done` REQUIRES `evidence` describing what you verified (tests run, file inspected, command output); never mark done just because a reply or summary claims it. `blocked` requires a `note`.",
         parameters: {
             type: "object",
             properties: {
                 step: { type: "integer", minimum: 1, description: "1-based step number." },
-                status: { type: "string", enum: ["pending", "active", "done", "blocked"] },
+                status: { type: "string", enum: ["pending", "active", "done", "blocked", "skipped"] },
                 evidence: { type: "string", description: "Required for done: concrete verification performed." },
                 note: { type: "string", description: "Short note; required for blocked (the blocker reason)." },
             },
@@ -319,24 +334,111 @@ async function startServer(getSession) {
         try {
             const live = getSession();
             const ws = workspaceOrNull(live);
-            if (req.url === "/session-flow" && req.method === "GET") {
-                if (req.headers["x-session-factory-token"] !== token) {
-                    sendJson(403, { error: "forbidden" });
-                    return;
-                }
-                const state = ws ? await loadState(missionFilePath(ws)) : null;
-                sendJson(200, {
-                    ...summarizeSession(state, live ? await sessionRequests(live) : []),
-                    settings: await loadSettings(),
-                });
+            const url = new URL(req.url ?? "/", "http://127.0.0.1");
+            const authorized = req.headers["x-session-factory-token"] === token;
+            const protectedRoutes = ["/session-flow", "/edit", "/ask", "/templates", "/export", "/dashboard"];
+            if (protectedRoutes.includes(url.pathname) && !authorized) {
+                sendJson(403, { error: "forbidden" });
                 return;
             }
-            if (req.url?.startsWith("/state")) {
+            const sessionSummary = async () =>
+                summarizeSession(ws ? await loadState(missionFilePath(ws)) : null, live ? await sessionRequests(live) : []);
+            const userError = (err) => {
+                if (err instanceof MissionFlowError || err?.userFacing) {
+                    sendJson(400, { error: err.message });
+                    return true;
+                }
+                return false;
+            };
+            if (url.pathname === "/session-flow" && req.method === "GET") {
+                sendJson(200, { ...(await sessionSummary()), settings: await loadSettings() });
+                return;
+            }
+            if (url.pathname === "/edit" && req.method === "POST") {
+                if (!ws) return sendJson(400, { error: "This session has no workspace." });
+                const body = await readJsonBody(req);
+                if (body.op === "status" && body.status === "done" && body.evidence && !/^user:/i.test(body.evidence)) {
+                    body.evidence = `User: ${body.evidence}`;
+                }
+                try {
+                    const next = await withState(ws, (cur) => editPlan(cur, body));
+                    sendJson(200, summarize(next));
+                } catch (err) {
+                    if (!userError(err)) throw err;
+                }
+                return;
+            }
+            if (url.pathname === "/ask" && req.method === "POST") {
+                const body = await readJsonBody(req);
+                const build = Object.hasOwn(ASK_ACTIONS, body.action) ? ASK_ACTIONS[body.action] : null;
+                if (!build || !live || !ws) return sendJson(400, { error: "Unsupported ask request." });
+                const state = await loadState(missionFilePath(ws));
+                const step = state?.steps?.[Number(body.step) - 1];
+                if (!step) return sendJson(400, { error: `Step ${body.step} does not exist.` });
+                await live.send({ prompt: `${ASK_PREFIX} ${build(Number(body.step), step.title)}` });
+                sendJson(200, { sent: true });
+                return;
+            }
+            if (url.pathname === "/templates") {
+                if (req.method === "GET") return sendJson(200, { templates: await listTemplates() });
+                const body = await readJsonBody(req);
+                if (body.action === "delete") return sendJson(200, { deleted: await deleteUserTemplate(String(body.id ?? "")) });
+                if (body.action === "save") {
+                    const state = ws ? await loadState(missionFilePath(ws)) : null;
+                    if (!state?.steps?.length) return sendJson(400, { error: "There is no plan to save as a template." });
+                    try {
+                        const saved = await saveUserTemplate({ name: body.name, steps: state.steps.map((s) => s.title) });
+                        return sendJson(200, { template: saved });
+                    } catch (err) {
+                        return sendJson(400, { error: err.message });
+                    }
+                }
+                if (body.action === "apply") {
+                    if (!ws) return sendJson(400, { error: "This session has no workspace." });
+                    const template = await findTemplate(String(body.id ?? ""));
+                    if (!template) return sendJson(400, { error: "Unknown template." });
+                    try {
+                        const next = await withState(ws, (cur) => {
+                            const mission = String(body.mission ?? "").trim()
+                                || (cur?.draft && cur.mission) || template.name;
+                            return setPlan(cur, { mission, steps: template.steps, newMission: (cur?.steps?.length ?? 0) > 0 });
+                        });
+                        return sendJson(200, summarize(next));
+                    } catch (err) {
+                        if (!userError(err)) throw err;
+                        return;
+                    }
+                }
+                return sendJson(400, { error: "Unsupported template action." });
+            }
+            if (url.pathname === "/export") {
+                const body = req.method === "POST" ? await readJsonBody(req) : Object.fromEntries(url.searchParams);
+                const scope = body.scope === "session" ? "session" : "mission";
+                const format = body.format === "mermaid" ? "mermaid" : "markdown";
+                const text = exportFlow({ scope, format }, await sessionSummary());
+                if (req.method !== "POST") return sendJson(200, { scope, format, text });
+                if (!ws) return sendJson(400, { error: "This session has no workspace." });
+                const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+                const file = join(ws, "files", "session-factory", "exports", `${scope}-flow-${stamp}.${format === "mermaid" ? "mmd" : "md"}`);
+                await mkdir(dirname(file), { recursive: true });
+                await writeFile(file, text, "utf-8");
+                sendJson(200, { scope, format, text, file });
+                return;
+            }
+            if (url.pathname === "/dashboard" && req.method === "GET") {
+                if (!ws) return sendJson(200, { sessions: [], scannedAt: new Date().toISOString() });
+                sendJson(200, await scanSessions(dirname(ws), {
+                    currentSessionId: live?.sessionId,
+                    force: url.searchParams.get("force") === "1",
+                }));
+                return;
+            }
+            if (url.pathname === "/state") {
                 const state = ws ? await loadState(missionFilePath(ws)) : null;
                 sendJson(200, { ...summarize(state), settings: await loadSettings() });
                 return;
             }
-            if (req.url?.startsWith("/settings")) {
+            if (url.pathname === "/settings") {
                 if (req.method !== "POST") {
                     sendJson(200, await loadSettings());
                     return;
@@ -461,6 +563,41 @@ session.on("session.idle", (event) => {
     const result = pendingOutcome ?? (event.data?.aborted ? { outcome: "interrupted" } : { outcome: "completed" });
     pendingOutcome = null;
     trackTurnEnd(result.outcome, result.detail);
+});
+
+// Per-step details: files, commands, commits and links from tool calls, and
+// the latest root-agent reply. Only recorded while a step is active.
+const toolCalls = new Map(); // toolCallId -> { toolName, command }
+function recordOnActiveStep(mutate) {
+    const ws = workspaceOrNull(session);
+    if (!ws) return;
+    withState(ws, (cur) => (cur?.mission ? mutate(cur) : cur))
+        .catch((err) => session?.log(`session-factory: failed to record step details: ${err.message}`, { level: "warning" }));
+}
+session.on("tool.execution_start", (event) => {
+    const { toolCallId, toolName, arguments: args } = event.data ?? {};
+    if (!toolCallId || String(toolName).startsWith("mission_flow_")) return;
+    toolCalls.set(toolCallId, { toolName, command: typeof args?.command === "string" ? args.command : undefined });
+    if (toolCalls.size > 500) toolCalls.delete(toolCalls.keys().next().value);
+});
+session.on("tool.execution_complete", (event) => {
+    const data = event.data ?? {};
+    const call = toolCalls.get(data.toolCallId);
+    if (!call) return;
+    toolCalls.delete(data.toolCallId);
+    const result = data.result;
+    const activity = extractActivity({
+        toolName: call.toolName,
+        command: call.command,
+        fileEdits: data.fileEdits,
+        resultText: typeof result?.content === "string" ? result.content : undefined,
+    });
+    if (hasActivity(activity)) recordOnActiveStep((cur) => recordToolActivity(cur, activity));
+});
+session.on("assistant.message", (event) => {
+    if (event.agentId) return;
+    const content = event.data?.content;
+    if (typeof content === "string" && content.trim()) recordOnActiveStep((cur) => recordReply(cur, content));
 });
 
 // Automatic mode: draft a mission from existing prompts and show the canvas

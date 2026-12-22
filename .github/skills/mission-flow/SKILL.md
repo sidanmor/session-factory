@@ -7,7 +7,7 @@ description: Keep this session's Session Factory mission flow (a persistent, lin
 
 The `session-factory` project extension (`.github/extensions/session-factory/`) stores a
 current checklist and archives previous missions in the session workspace
-(`<session workspace>/files/session-factory/mission-flow.json`) and shows it, read-only, in the
+(`<session workspace>/files/session-factory/mission-flow.json`) and shows it in the
 **Session Flow** canvas (`canvasId: session-factory`).
 
 Tools:
@@ -16,7 +16,7 @@ Tools:
 | --- | --- |
 | `mission_flow_get` | Read mission, steps, active step, blocker and progress. |
 | `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`). Unchanged step titles keep their status on revisions. Set `newMission: true` for a distinct goal to archive the previous plan. |
-| `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`) or `blocked` (needs `note`). |
+| `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`), `blocked` (needs `note`) or `skipped` (no longer needed; excluded from progress). |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
 
 The **Session Flow** canvas has per-canvas Current Mission/Full Session and List/Graph switches.
@@ -24,6 +24,17 @@ The **Default flow** and **Default view** settings control the initial selection
 canvases; toolbar switches affect only the open canvas.
 Switch between **Current Mission** and **Full Session** to see either the current plan or
 all saved missions and the session's user requests.
+
+The canvas also records, per step, its timing, the prompt that started it, the latest reply
+excerpt and the files, commits, links and commands from tool calls while it is active, so keep
+the right step `active` while you work. The user can edit the plan from the canvas (status,
+rename, move, add, remove) and send `[Session Flow] …` requests such as "Continue/Verify/Explain
+step N"; treat those as normal user requests and re-read the plan with `mission_flow_get` first,
+since the user may have changed it. Evidence prefixed `User:` was entered by the user.
+
+**Stalled steps.** If the reminder says the active step is stalled (several turns without a plan
+update), finish it and mark it done with evidence, mark it `blocked` with a note, or revise the
+plan. Don't just re-mark it active to silence the alert.
 
 ## Automatic mode
 

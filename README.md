@@ -12,8 +12,12 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/extension.mjs` | Extension entry (scaffolded with `extensions_manage scaffold kind=canvas`): tools, hook, session-event observers, canvas. |
 | `.github/extensions/session-factory/extension.json` | Canvas declaration (`session-factory`) and its read-only `get_mission_flow` action. |
 | `.github/extensions/session-factory/store.mjs` | Pure state transitions and JSON persistence. |
-| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow and default view). |
-| `.github/extensions/session-factory/canvas-page.mjs` | Canvas page: list and graph flow views, view switch and ⚙ settings button. |
+| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, default view and default flow). |
+| `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events. |
+| `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
+| `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
+| `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
+| `.github/extensions/session-factory/canvas-page.mjs` | Canvas page: list, graph and timeline views, step details drawer, templates and export dialogs, dashboard and ⚙ settings. |
 | `.github/extensions/session-factory/test/` | `node:test` suite for the state and settings logic. |
 | `.github/skills/mission-flow/SKILL.md` | Skill telling the agent how to read/update the plan each turn. |
 
@@ -32,11 +36,11 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   turn-end entry: `completed`, `interrupted` or `error`, whether the plan changed, and whether
   the active step was left incomplete. Turn ends **never** change step status.
 - **Canvas.** A loopback HTTP server per canvas instance serves the page and a JSON snapshot that
-  the page polls every 1.5 s. The mission flow is read-only. The toolbar (top right) has a
+  the page polls every 1.5 s. The toolbar (top right) has a
   **List / Graph** switch — List shows the checklist, Graph shows a flow from Start through each
   step to Mission complete, with arrows colored by progress — and the ⚙ settings button. The
   toolbar switch is local to the open canvas. Settings include a **Default view** selector
-  (List or Graph) and a **Default flow** selector (Current Mission or Full Session); both
+  (List, Graph or Timeline) and a **Default flow** selector (Current Mission, Full Session or All Sessions); both
   apply to newly opened canvases and are remembered across sessions.
   Settings are saved through a per-server-token POST.
 
@@ -53,13 +57,41 @@ reconstructed.
 
 Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to show mission progress.
 
+## Step details, editing and more
+
+- **Step details.** Click any step (List, Graph or Timeline) to open a drawer with its status,
+  start/finish time and duration, the prompt that started it, the latest reply excerpt, evidence,
+  and the files changed, commits, GitHub links and shell commands recorded while it was active.
+  Files come from built-in edit tools (`fileEdits`), commits and links are parsed from tool
+  output, and the extension ignores its own `mission_flow_*` tools.
+- **Edit from the canvas.** On the current mission the drawer can set a step's status (done still
+  needs evidence, recorded with a `User:` prefix; blocked needs a note; steps can be `skipped`),
+  rename, move up or down, remove, or add a step after it. Edits appear in the activity trail as
+  "by you". Skipped steps don't count toward the progress total.
+- **Ask Copilot.** *Continue this step*, *Verify this step* and *Explain status* send a
+  `[Session Flow] …` message to the chat as you (`session.send`).
+- **Stalled-step alerts.** When the active step goes 3 completed turns without a plan update, the
+  canvas shows a banner (with Continue/Verify buttons) and the per-prompt reminder asks the agent
+  to finish it, mark it blocked, or revise the plan.
+- **Templates.** *Templates* lists built-in plans (Bug fix, Feature + PR, Investigation, Refactor)
+  and your own, saved from the current plan to `artifacts/templates.json`. Applying one when a
+  plan exists starts a new mission and archives the current one.
+- **Export.** *Export* produces Markdown or a Mermaid flowchart for the current mission or the
+  full session; copy it or save it to `files/session-factory/exports/` in the session workspace.
+- **Timeline.** A third view showing each step (or, in Full Session, each mission) as a bar from
+  start to finish.
+- **All Sessions.** A third scope that scans `~/.copilot/session-state/*` for mission-flow files
+  (cached 15 s, *Rescan* to refresh) and shows each session's name, mission, progress, active
+  step, and stalled/blocked/running flags. It is read-only.
+
+All canvas endpoints other than `/state` require the per-server token.
 ## Automatic mission flow
 
 A global setting, **on by default**, toggled from the canvas ⚙ settings button and stored in
 `$COPILOT_HOME/extensions/session-factory/artifacts/settings.json` (default `~/.copilot`).
 Automatic mission flow is on by default. **Default view** starts at List and can be changed to
-Graph in settings. **Default flow** starts at Current Mission and can be changed to Full Session
-in settings. Choosing a flow or List/Graph from the toolbar affects only the open canvas; new
+Graph or Timeline in settings. **Default flow** starts at Current Mission and can be changed to
+Full Session or All Sessions in settings. Choosing a flow or view from the toolbar affects only the open canvas; new
 canvas instances use the selected defaults. Existing `view` preferences are migrated to
 `defaultView` when settings are loaded. When automatic mission flow is on:
 
@@ -109,4 +141,6 @@ After editing extension files, run `extensions_reload` in Copilot and check
   session instead of on first canvas open.
 - **Requires a session workspace.** If `session.workspacePath` is undefined, the tools return a
   failure and nothing is tracked.
-- **Scope.** One linear checklist per session; no branching, no cross-session dashboard.
+- **Scope.** One linear checklist per session; no branching.
+- **No chat navigation.** The SDK has no API for a canvas to scroll or highlight the host chat, so a step shows its linked prompt and reply excerpts in the drawer instead of jumping to the message.
+- **Step details start now.** Timing, prompts, replies and artifacts are recorded only from this version on; earlier steps show "no timing recorded".

@@ -4,7 +4,7 @@
     {
       "id": "session-factory",
       "displayName": "Session Flow",
-      "description": "This session's flow: mission, ordered steps, active step, blocker, progress and a short activity trail, as a list or graph, with a settings toggle for automatic mission flow.",
+      "description": "This session's flow: mission, steps, progress, blocker and activity as a list, graph or timeline, with step details, editing, Ask Copilot, templates, export, an all-sessions dashboard and automatic mission flow settings.",
       "actions": [
         {
           "name": "get_mission_flow",

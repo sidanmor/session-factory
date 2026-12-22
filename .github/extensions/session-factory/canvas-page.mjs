@@ -1,6 +1,8 @@
-// Canvas page. The server serves this shell plus a JSON snapshot at ./state;
-// the page polls the snapshot and renders it as a list or a graph flow. The
-// toolbar switches flow scope and layout locally. Only settings are saved.
+// Canvas page. The server serves this shell plus JSON snapshots (./state,
+// ./session-flow, ./dashboard); the page polls them and renders the flow as a
+// list, a graph or a timeline. Clicking a step opens a details drawer with
+// timing, prompt, reply, artifacts, Ask Copilot actions and edit controls.
+// The drawer and dialogs live outside #root so polling never wipes forms.
 
 export function renderPage(token) {
     return `<!doctype html>
@@ -9,10 +11,11 @@ export function renderPage(token) {
 <meta charset="utf-8" />
 <title>Session Flow</title>
 <style>
-  :root { color-scheme: light dark; --muted: var(--text-color-muted, #8b949e); --ok: #2da44e; --active: #0969da; --blocked: #cf222e;
+  :root { color-scheme: light dark; --muted: var(--text-color-muted, #8b949e); --ok: #2da44e; --active: #0969da; --blocked: #cf222e; --warn: #bf8700;
           --bg: var(--background-color-default, Canvas); --border: var(--border-color-default, rgba(127,127,127,.35)); }
   body { font: 14px/1.45 var(--font-sans, system-ui, sans-serif); margin: 0; padding: 0 20px 16px; background: var(--bg); color: var(--text-color-default, CanvasText); }
   h1 { font-size: 16px; margin: 0 0 4px; }
+  h2 { font-size: 13px; margin: 14px 0 6px; }
   .mission { font-size: 15px; margin: 0 0 12px; }
   .bar { height: 8px; border-radius: 4px; background: rgba(127,127,127,.25); overflow: hidden; margin: 4px 0 2px; }
   .bar > div { height: 100%; background: var(--ok); }
@@ -20,27 +23,41 @@ export function renderPage(token) {
   ol { padding-left: 0; list-style: none; margin: 12px 0; }
   li { display: flex; gap: 8px; padding: 6px 8px; border-radius: 6px; }
   li.active { outline: 2px solid var(--active); }
-  li.done .title { text-decoration: line-through; color: var(--muted); }
+  li.done .title, li.skipped .title { text-decoration: line-through; color: var(--muted); }
   li.blocked { outline: 2px solid var(--blocked); }
+  .clickable { cursor: pointer; }
+  .clickable:hover { background: color-mix(in srgb, var(--active) 8%, transparent); }
+  .clickable:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); }
   .badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid currentColor; white-space: nowrap; height: fit-content; }
-  .badge.active { color: var(--active); } .badge.done { color: var(--ok); } .badge.blocked { color: var(--blocked); } .badge.pending, .badge.draft { color: var(--muted); }
+  .badge.active { color: var(--active); } .badge.done { color: var(--ok); } .badge.blocked { color: var(--blocked); }
+  .badge.pending, .badge.draft, .badge.skipped { color: var(--muted); } .badge.stalled { color: var(--warn); }
   .detail { font-size: 12px; color: var(--muted); }
+  .meta { font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
   .blocker { border-left: 3px solid var(--blocked); padding: 6px 10px; margin: 8px 0; }
   .notice { border-left: 3px solid var(--active); padding: 6px 10px; margin: 8px 0; }
+  .stalled { border-left: 3px solid var(--warn); padding: 6px 10px; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .activity { font-size: 12px; margin: 0; padding-left: 0; list-style: none; }
   .activity li { padding: 2px 0; display: block; }
   .kind { display: inline-block; width: 52px; color: var(--muted); }
   .auto-tag { font-size: 11px; color: var(--muted); }
+  button.btn { border: 1px solid var(--border); background: var(--bg); color: inherit; border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  button.btn:hover { border-color: var(--active); }
+  button.btn.primary { background: var(--active); border-color: var(--active); color: var(--color-white, #fff); }
+  button.btn.danger { color: var(--blocked); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  input.txt, select.txt, textarea.txt { box-sizing: border-box; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; font-size: 12px; }
 
-  /* Toolbar: view switch + settings, pinned top right. */
+  /* Toolbar */
   .toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 10px 0 8px; background: var(--bg); }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg[hidden] { display: none; }
   .seg button { border: 0; background: transparent; color: inherit; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
   .seg button + button { border-left: 1px solid var(--border); }
   .seg button[aria-pressed="true"] { background: var(--active); color: var(--color-white, #fff); }
-  .gear { width: 30px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: inherit; cursor: pointer; font-size: 16px; line-height: 1; }
-  .gear:hover, .gear[aria-expanded="true"] { border-color: var(--active); }
-  .seg button:focus-visible, .gear:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); outline-offset: 1px; }
+  .icon { min-width: 30px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 8px; }
+  .icon.gear { font-size: 16px; }
+  .icon:hover, .icon[aria-expanded="true"] { border-color: var(--active); }
+  .seg button:focus-visible, .icon:focus-visible, button.btn:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); outline-offset: 1px; }
   .panel { position: absolute; top: 100%; right: 0; width: 260px; max-width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
            background: var(--bg); box-shadow: 0 6px 20px rgba(0,0,0,.2); }
   .panel[hidden] { display: none; }
@@ -50,14 +67,15 @@ export function renderPage(token) {
   .setting { display: grid; gap: 4px; margin-top: 12px; font-size: 12px; }
   .setting select { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
 
-  /* Graph flow view: start node -> one node per step -> end node. */
+  /* Graph */
   .flow { display: flex; flex-direction: column; align-items: center; margin: 14px 0 18px; }
   .node { width: min(100%, 360px); box-sizing: border-box; border: 2px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--bg); }
   .node .nhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 2px; }
   .node .num { font-size: 11px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
   .node .ntitle { font-weight: 600; }
   .node.done { border-color: var(--ok); }
-  .node.done .ntitle { color: var(--muted); }
+  .node.done .ntitle, .node.skipped .ntitle { color: var(--muted); }
+  .node.skipped { border-style: dashed; }
   .node.active { border-color: var(--active); box-shadow: 0 0 0 4px color-mix(in srgb, var(--active) 22%, transparent); }
   .node.blocked { border-color: var(--blocked); box-shadow: 0 0 0 4px color-mix(in srgb, var(--blocked) 18%, transparent); }
   .node.terminal { width: auto; min-width: 140px; border-radius: 999px; text-align: center; padding: 6px 16px; font-size: 12px; font-weight: 600; }
@@ -71,6 +89,44 @@ export function renderPage(token) {
     .node.active { animation: pulse 2s ease-in-out infinite; }
     @keyframes pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--active) 10%, transparent); } }
   }
+
+  /* Timeline */
+  .tl { margin: 14px 0; display: grid; gap: 6px; }
+  .tl-row { display: grid; grid-template-columns: minmax(120px, 34%) 1fr; gap: 10px; align-items: center; padding: 4px 6px; border-radius: 6px; }
+  .tl-label { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-track { position: relative; height: 14px; background: rgba(127,127,127,.12); border-radius: 7px; }
+  .tl-bar { position: absolute; top: 0; height: 100%; border-radius: 7px; min-width: 4px; background: var(--muted); }
+  .tl-bar.done { background: var(--ok); } .tl-bar.active { background: var(--active); } .tl-bar.blocked { background: var(--blocked); } .tl-bar.skipped { background: transparent; border: 1px dashed var(--muted); box-sizing: border-box; }
+  .tl-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-left: calc(34% + 10px); }
+
+  /* Dashboard */
+  .cards { display: grid; gap: 10px; margin: 12px 0; }
+  .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .card.current { border-color: var(--active); }
+  .card .chead { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .card .cname { font-weight: 600; }
+
+  /* Drawer and dialogs */
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 92vw); z-index: 5; background: var(--bg); border-left: 1px solid var(--border);
+            box-shadow: -8px 0 24px rgba(0,0,0,.2); overflow-y: auto; padding: 12px 16px 20px; box-sizing: border-box; }
+  .drawer[hidden], .modal[hidden], .scrim[hidden] { display: none; }
+  .scrim { position: fixed; inset: 0; z-index: 4; background: rgba(0,0,0,.25); }
+  .dhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .kv { display: grid; grid-template-columns: 80px 1fr; gap: 2px 8px; font-size: 12px; margin: 8px 0; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .chips { list-style: none; padding: 0; margin: 4px 0; font-size: 12px; }
+  .chips li { display: block; padding: 2px 0; overflow-wrap: anywhere; }
+  .chips code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; }
+  .controls { display: grid; gap: 8px; margin-top: 8px; }
+  .controls .line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .controls .line .txt { flex: 1; min-width: 120px; }
+  .msg { font-size: 12px; min-height: 16px; }
+  .msg.err { color: var(--blocked); } .msg.ok { color: var(--ok); }
+  .modal { position: fixed; z-index: 6; left: 50%; top: 40px; transform: translateX(-50%); width: min(560px, 94vw); max-height: calc(100vh - 80px); overflow-y: auto;
+           background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.3); padding: 14px 16px; box-sizing: border-box; }
+  .modal textarea { width: 100%; min-height: 220px; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; }
+  .tpl { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+  .tpl .thead { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 </style>
 </head>
 <body>
@@ -78,12 +134,16 @@ export function renderPage(token) {
   <div class="seg" role="group" aria-label="Flow scope">
     <button type="button" data-scope="mission" aria-pressed="true">Current Mission</button>
     <button type="button" data-scope="session" aria-pressed="false">Full Session</button>
+    <button type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
   </div>
-  <div class="seg" role="group" aria-label="Session Flow view">
+  <div class="seg" role="group" aria-label="Session Flow view" id="view-seg">
     <button type="button" id="view-list" data-view="list" aria-pressed="true">List</button>
     <button type="button" id="view-graph" data-view="graph" aria-pressed="false">Graph</button>
+    <button type="button" id="view-timeline" data-view="timeline" aria-pressed="false">Timeline</button>
   </div>
-  <button class="gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>
+  <button class="icon" id="templates-btn" title="Mission templates" aria-label="Mission templates">Templates</button>
+  <button class="icon" id="export-btn" title="Export the flow" aria-label="Export the flow">Export</button>
+  <button class="icon gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>
   <div class="panel" id="panel" hidden role="dialog" aria-label="Session Factory settings">
     <h2>Session Factory settings</h2>
     <label class="row">
@@ -96,51 +156,120 @@ export function renderPage(token) {
       <select id="default-view">
         <option value="list">List</option>
         <option value="graph">Graph</option>
+        <option value="timeline">Timeline</option>
       </select>
     </label>
     <label class="setting" for="default-scope">Default flow
       <select id="default-scope">
         <option value="mission">Current Mission</option>
         <option value="session">Full Session</option>
+        <option value="dashboard">All Sessions</option>
       </select>
     </label>
     <div class="muted" id="settings-status" aria-live="polite"></div>
   </div>
 </div>
 <div id="root"><p class="muted">Loading session flow…</p></div>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden role="dialog" aria-label="Step details">
+  <div class="dhead"><h1 id="drawer-title">Step</h1><button class="btn" id="drawer-close" aria-label="Close step details">Close</button></div>
+  <div id="drawer-info"></div>
+  <div id="drawer-controls"></div>
+</aside>
+<div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="dhead"><h1 id="modal-title"></h1><button class="btn" id="modal-close" aria-label="Close dialog">Close</button></div>
+  <div id="modal-body"></div>
+</div>
 <script>
 const TOKEN = ${JSON.stringify(token ?? "")};
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const time = (iso) => { try { return new Date(iso).toLocaleTimeString(); } catch { return ""; } };
+const stamp = (iso) => { try { return iso ? new Date(iso).toLocaleString() : ""; } catch { return ""; } };
+function duration(from, to) {
+  if (!from) return '';
+  const ms = Math.max(0, (to ? new Date(to) : new Date()) - new Date(from));
+  const m = Math.round(ms / 60000);
+  if (m < 1) return '<1m';
+  if (m < 60) return m + 'm';
+  const h = Math.floor(m / 60);
+  return h < 24 ? h + 'h ' + (m % 60) + 'm' : Math.floor(h / 24) + 'd ' + (h % 24) + 'h';
+}
+const api = async (path, opts = {}) => {
+  const res = await fetch(path, { cache: 'no-store', ...opts, headers: { 'Content-Type': 'application/json', 'X-Session-Factory-Token': TOKEN, ...(opts.headers || {}) } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || ('HTTP ' + res.status));
+  return body;
+};
 let view = 'list';
+
 function activityList(s) {
   const items = (s.activity || []).slice(-12).reverse().map((a) =>
     '<li><span class="muted">' + esc(time(a.at)) + '</span> <span class="kind">' + esc(a.kind) + '</span>' + esc(a.text) + '</li>').join('');
   return '<h1>Activity</h1><ul class="activity">' + (items || '<li class="muted">No activity yet.</li>') + '</ul>';
 }
+function stepMeta(st) {
+  const bits = [];
+  if (st.startedAt) bits.push('⏱ ' + duration(st.startedAt, st.finishedAt) + (st.finishedAt ? '' : ' so far'));
+  const a = st.artifacts || {};
+  if (a.files?.length) bits.push(a.files.length + ' file' + (a.files.length === 1 ? '' : 's'));
+  if (a.commits?.length) bits.push(a.commits.length + ' commit' + (a.commits.length === 1 ? '' : 's'));
+  if (a.links?.length) bits.push(a.links.length + ' link' + (a.links.length === 1 ? '' : 's'));
+  if ((st.idleTurns || 0) >= 3 && st.status === 'active') bits.push('<span class="badge stalled">stalled</span>');
+  return bits.length ? '<div class="meta">' + bits.join('<span>·</span>') + '</div>' : '';
+}
 function stepDetail(st) {
   return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
-    (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '');
+    (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '') + stepMeta(st);
 }
-function listView(s, detail = stepDetail) {
-  return '<ol>' + s.steps.map((st) =>
-    '<li class="' + esc(st.status) + '"><span class="muted">' + st.number + '.</span>' +
-    '<div style="flex:1"><div class="title">' + esc(st.title) + '</div>' + detail(st) +
-    '</div><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></li>').join('') + '</ol>';
+function clickAttrs(st, mission) {
+  if (st.clickable === false) return '';
+  return ' class="clickable" tabindex="0" role="button" data-step="' + st.number + '"' + (mission !== undefined ? ' data-mission="' + mission + '"' : '') +
+    ' aria-label="Open details for step ' + st.number + ': ' + esc(st.title) + '"';
 }
-function graphView(s, detail = stepDetail, endLabel = 'Mission complete') {
+function listView(s, detail = stepDetail, mission) {
+  return '<ol>' + s.steps.map((st) => {
+    const attrs = clickAttrs(st, mission);
+    return '<li' + (attrs ? attrs.replace('class="clickable"', 'class="clickable ' + esc(st.status) + '"') : ' class="' + esc(st.status) + '"') + '><span class="muted">' + st.number + '.</span>' +
+      '<div style="flex:1"><div class="title">' + esc(st.title) + '</div>' + detail(st) +
+      '</div><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></li>';
+  }).join('') + '</ol>';
+}
+function graphView(s, detail = stepDetail, endLabel = 'Mission complete', mission) {
   const allDone = s.progress.total > 0 && s.progress.done === s.progress.total;
   const parts = ['<div class="node terminal done" aria-label="Start">Start</div>'];
   s.steps.forEach((st, i) => {
-    const reached = i === 0 || s.steps[i - 1].status === 'done';
+    const reached = i === 0 || ['done', 'skipped'].includes(s.steps[i - 1].status);
+    const attrs = clickAttrs(st, mission);
     parts.push('<div class="edge ' + (reached ? 'done' : 'todo') + '" aria-hidden="true"></div>');
-    parts.push('<div class="node ' + esc(st.status) + '" role="listitem" aria-label="Step ' + st.number + ', ' + esc(st.status) + ': ' + esc(st.title) + '">' +
+    parts.push('<div' + (attrs ? attrs.replace('class="clickable"', 'class="clickable node ' + esc(st.status) + '"') : ' class="node ' + esc(st.status) + '"') + '>' +
       '<div class="nhead"><span class="num">STEP ' + st.number + '</span><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></div>' +
       '<div class="ntitle">' + esc(st.title) + '</div>' + detail(st) + '</div>');
   });
   parts.push('<div class="edge ' + (allDone ? 'done' : 'todo') + '" aria-hidden="true"></div>');
   parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '">' + endLabel + (allDone ? ' ✓' : '') + '</div>');
-  return '<div class="flow" role="list" aria-label="Session Flow graph">' + parts.join('') + '</div>';
+  return '<div class="flow" aria-label="Session Flow graph">' + parts.join('') + '</div>';
+}
+// rows: [{ number, title, status, start, end, mission? }]
+function timelineView(rows, emptyText) {
+  const started = rows.filter((r) => r.start);
+  if (!started.length) return '<p class="muted">' + esc(emptyText) + '</p>';
+  const now = Date.now();
+  const t0 = Math.min(...started.map((r) => +new Date(r.start)));
+  const t1 = Math.max(now, ...started.map((r) => +new Date(r.end || now)));
+  const span = Math.max(1, t1 - t0);
+  const body = rows.map((r) => {
+    let bar = '<span class="muted" style="font-size:11px">' + (['done', 'skipped'].includes(r.status) ? 'no timing recorded' : 'not started') + '</span>';
+    if (r.start) {
+      const left = ((+new Date(r.start) - t0) / span) * 100;
+      const width = ((+new Date(r.end || now) - +new Date(r.start)) / span) * 100;
+      bar = '<div class="tl-track"><div class="tl-bar ' + esc(r.status) + '" style="left:' + left.toFixed(2) + '%;width:' + Math.max(0.8, width).toFixed(2) +
+        '%" title="' + esc(stamp(r.start)) + ' → ' + esc(r.end ? stamp(r.end) : 'now') + ' (' + esc(duration(r.start, r.end)) + ')"></div></div>';
+    }
+    const attrs = r.clickable === false ? ' class="tl-row"' : clickAttrs(r, r.mission).replace('class="clickable"', 'class="clickable tl-row"');
+    return '<div' + attrs + '><div class="tl-label"><span class="muted">' + r.number + '.</span> ' + esc(r.title) +
+      (r.start ? ' <span class="muted">' + esc(duration(r.start, r.end)) + '</span>' : '') + '</div>' + bar + '</div>';
+  }).join('');
+  return '<div class="tl" aria-label="Timeline">' + body + '</div><div class="tl-axis"><span>' + esc(stamp(new Date(t0).toISOString())) + '</span><span>now</span></div>';
 }
 function automaticTag(auto) {
   return '<div class="auto-tag">Automatic mission flow: ' + (auto ? 'on' : 'off') + '</div>';
@@ -153,19 +282,27 @@ function progressSummary({ progress, activeStep, turn }) {
     '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
     '<div class="muted">Active: ' + active + (turn?.state === 'running' ? ' · turn in progress' : '') + '</div>';
 }
+function stalledBanner(st) {
+  if (!st) return '';
+  return '<div class="stalled" role="status"><span><strong>Stalled:</strong> step ' + st.number + ' has been active for ' + st.idleTurns +
+    ' turns without a plan update.</span><button class="btn" data-ask="continue" data-ask-step="' + st.number + '">Ask Copilot to continue</button>' +
+    '<button class="btn" data-ask="verify" data-ask-step="' + st.number + '">Verify step</button></div>';
+}
 function render(s) {
   const auto = !!s.settings?.autoMissionFlow;
   const tag = automaticTag(auto);
   if (!s.exists) {
     return '<h1>Session Flow</h1>' + tag + (auto
       ? '<p class="muted">Waiting for the first prompt. Copilot will draft the mission from this chat and keep the plan updated automatically.</p>'
-      : '<p class="muted">No mission yet. Ask Copilot to plan the session\\'s mission, or turn on automatic mission flow in settings (⚙).</p>');
+      : '<p class="muted">No mission yet. Ask Copilot to plan the session\\'s mission, start from a template, or turn on automatic mission flow in settings (⚙).</p>') +
+      '<p><button class="btn" data-open-templates>Start from a template</button></p>';
   }
   if (s.draft || !s.steps.length) {
     return '<h1>Mission <span class="badge draft">draft</span></h1>' + tag + '<p class="mission">' + esc(s.mission) + '</p>' +
       '<div class="notice">' + (auto
         ? 'Drafted from this chat. Copilot will build the plan steps on its next turn.'
-        : 'Drafted from this chat. Ask Copilot to plan the mission, or turn on automatic mission flow in settings (⚙).') + '</div>' +
+        : 'Drafted from this chat. Ask Copilot to plan the mission, or turn on automatic mission flow in settings (⚙).') +
+      ' <button class="btn" data-open-templates>Use a template</button></div>' +
       activityList(s);
   }
   const blocker = s.blocker
@@ -173,12 +310,23 @@ function render(s) {
     : '';
   const turn = s.turn && s.turn.lastOutcome && s.turn.lastOutcome !== 'completed'
     ? '<div class="muted">Last turn: ' + esc(s.turn.lastOutcome) + '</div>' : '';
+  const body = view === 'graph' ? graphView(s)
+    : view === 'timeline' ? timelineView(s.steps.map((st) => ({ ...st, start: st.startedAt, end: st.finishedAt })), 'No step has started yet.')
+    : listView(s);
   return '<h1>Mission</h1>' + tag + '<p class="mission">' + esc(s.mission) + '</p>' +
-    progressSummary(s) +
-    turn + blocker + (view === 'graph' ? graphView(s) : listView(s)) + activityList(s);
+    progressSummary(s) + turn + blocker + stalledBanner(s.stalledStep) +
+    '<div class="muted">Click a step for details, Ask Copilot and editing.</div>' + body + activityList(s);
+}
+function sessionMissions(s) {
+  return [...s.pastMissions, ...(s.currentMission ? [s.currentMission] : [])];
+}
+// Missions archived before timing existed: approximate from step update times.
+function missionEdge(m, pick) {
+  const times = (m.steps || []).map((st) => +new Date(st.startedAt || st.updatedAt)).filter((t) => !isNaN(t));
+  return times.length ? new Date(pick(...times)).toISOString() : null;
 }
 function renderSession(s) {
-  const missions = [...s.pastMissions, ...(s.currentMission ? [s.currentMission] : [])];
+  const missions = sessionMissions(s);
   const steps = missions.map((m, i) => {
     const current = m === s.currentMission;
     const complete = m.progress.total > 0 && m.progress.done === m.progress.total;
@@ -186,36 +334,72 @@ function renderSession(s) {
       number: i + 1,
       title: m.mission + (current ? ' (current)' : ''),
       status: m.blocker ? 'blocked' : complete ? 'done' : current ? 'active' : 'pending',
-      mission: m,
+      mission: m, index: i, clickable: false,
+      start: m.startedAt || missionEdge(m, Math.min), end: current && !complete ? null : (m.updatedAt || missionEdge(m, Math.max)),
     };
   });
-  const detail = ({ mission: m }) => {
+  const detail = ({ mission: m, index }) => {
     const summary = m.draft ? 'Draft' : m.progress.done + '/' + m.progress.total + ' steps done';
     const blocker = m.blocker ? '<div class="detail">Blocker: ' + esc(m.blocker.reason) + '</div>' : '';
     return blocker + (m.steps.length
-      ? '<details><summary class="detail">' + summary + '</summary>' + listView(m) + '</details>'
+      ? '<details><summary class="detail">' + summary + '</summary>' + listView(m, stepDetail, index) + '</details>'
       : '<div class="detail">' + summary + '</div>');
   };
   const flow = { steps, progress: { done: steps.filter((st) => st.status === 'done').length, total: steps.length } };
   const history = s.requests.map((r) =>
     '<li><span class="muted">' + (r.at ? esc(new Date(r.at).toLocaleString()) + ' · ' : '') +
     '</span>' + esc(r.text) + '</li>').join('');
+  const body = !steps.length ? '<p class="muted">No saved missions yet.</p>'
+    : view === 'graph' ? graphView(flow, detail, 'Latest mission')
+    : view === 'timeline' ? timelineView(steps, 'No mission has started yet.')
+    : listView(flow, detail);
   return '<h1>Full Session</h1>' + automaticTag(s.settings.autoMissionFlow) +
     (s.currentMission ? '<p class="mission">Current mission: ' + esc(s.currentMission.mission) + '</p>' : '') +
-    progressSummary(s) +
-    (steps.length ? (view === 'graph' ? graphView(flow, detail, 'Latest mission') : listView(flow, detail))
-      : '<p class="muted">No saved missions yet.</p>') +
+    progressSummary(s) + stalledBanner(s.stalledStep) + body +
     '<h1>Session requests</h1><p class="muted">Requests from the chat, including those without a saved plan.</p>' +
     '<ol class="activity">' + (history || '<li class="muted">No requests yet.</li>') + '</ol>';
 }
+function renderDashboard(d) {
+  const cards = d.sessions.map((x) => {
+    const pct = x.progress.total ? Math.round((x.progress.done / x.progress.total) * 100) : 0;
+    const flags = [x.current ? '<span class="badge active">this session</span>' : '', x.draft ? '<span class="badge draft">draft</span>' : '',
+      x.stalled ? '<span class="badge stalled">stalled</span>' : '', x.blocker ? '<span class="badge blocked">blocked</span>' : '',
+      x.turn === 'running' ? '<span class="badge active">running</span>' : ''].join(' ');
+    return '<div class="card' + (x.current ? ' current' : '') + '"><div class="chead"><span class="cname">' + esc(x.name || 'Untitled session') +
+      '</span><span class="muted">' + esc(stamp(x.updatedAt)) + '</span></div>' +
+      '<div class="detail" title="' + esc(x.id) + '">' + esc(x.mission) + '</div>' +
+      '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
+      '<div class="meta"><span>' + x.progress.done + '/' + x.progress.total + ' steps</span>' +
+      (x.pastMissions ? '<span>' + x.pastMissions + ' earlier mission' + (x.pastMissions === 1 ? '' : 's') + '</span>' : '') +
+      '<span>Active: ' + (x.activeStep ? esc(x.activeStep.number + '. ' + x.activeStep.title) : 'none') + '</span>' + flags + '</div>' +
+      (x.blocker ? '<div class="detail">Blocker: ' + esc(x.blocker.reason) + '</div>' : '') + '</div>';
+  }).join('');
+  const stalled = d.sessions.filter((x) => x.stalled).length;
+  const blocked = d.sessions.filter((x) => x.blocker).length;
+  return '<h1>All Sessions</h1><div class="meta"><span>' + d.sessions.length + ' sessions with a mission flow</span>' +
+    (stalled ? '<span>' + stalled + ' stalled</span>' : '') + (blocked ? '<span>' + blocked + ' blocked</span>' : '') +
+    '<span>Scanned ' + esc(time(d.scannedAt)) + '</span><button class="btn" data-rescan>Rescan</button></div>' +
+    '<div class="cards">' + (cards || '<p class="muted">No sessions have a mission flow yet.</p>') + '</div>';
+}
+
 const gear = document.getElementById('gear');
 const panel = document.getElementById('panel');
 const autoBox = document.getElementById('auto');
 const defaultViewBox = document.getElementById('default-view');
 const defaultScopeBox = document.getElementById('default-scope');
 const status = document.getElementById('settings-status');
+const viewSeg = document.getElementById('view-seg');
 const viewButtons = Array.from(document.querySelectorAll('[data-view]'));
 const scopeButtons = Array.from(document.querySelectorAll('[data-scope]'));
+const root = document.getElementById('root');
+const drawer = document.getElementById('drawer');
+const drawerInfo = document.getElementById('drawer-info');
+const drawerControls = document.getElementById('drawer-controls');
+const drawerTitle = document.getElementById('drawer-title');
+const scrim = document.getElementById('scrim');
+const modal = document.getElementById('modal');
+const modalTitle = document.getElementById('modal-title');
+const modalBody = document.getElementById('modal-body');
 let saving = false;
 let lastState = null;
 let scope = 'mission';
@@ -223,21 +407,26 @@ let sessionFlow = null;
 let sessionText = '';
 let sessionError = '';
 let fetchingSession = false;
+let dashboard = null;
+let dashboardError = '';
+let dashboardAt = 0;
 let viewInitialized = false;
+let selected = null; // { mission: index|null, step }
+let lastFocus = null;
+
 async function postSettings(patch) {
-  const res = await fetch('./settings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Factory-Token': TOKEN },
-    body: JSON.stringify(patch) });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
+  return api('./settings', { method: 'POST', body: JSON.stringify(patch) });
 }
 function paint() {
-  const root = document.getElementById('root');
+  viewSeg.hidden = scope === 'dashboard';
   if (scope === 'session') {
-    root.innerHTML = sessionFlow ? renderSession(sessionFlow) : '<p class="muted">' +
-      (sessionError || 'Loading full session flow…') + '</p>';
+    root.innerHTML = sessionFlow ? renderSession(sessionFlow) : '<p class="muted">' + (sessionError || 'Loading full session flow…') + '</p>';
+  } else if (scope === 'dashboard') {
+    root.innerHTML = dashboard ? renderDashboard(dashboard) : '<p class="muted">' + (dashboardError || 'Scanning sessions…') + '</p>';
   } else {
     root.innerHTML = lastState ? render(lastState) : '<p class="muted">Loading session flow…</p>';
   }
+  if (selected) paintDrawerInfo();
 }
 async function refreshSession() {
   if (scope !== 'session' || fetchingSession) return;
@@ -256,30 +445,267 @@ async function refreshSession() {
     if (scope === 'session' && !sessionFlow) paint();
   } finally { fetchingSession = false; }
 }
+async function refreshDashboard(force = false) {
+  if (scope !== 'dashboard') return;
+  if (!force && Date.now() - dashboardAt < 15000) return;
+  dashboardAt = Date.now();
+  try {
+    dashboard = await api('./dashboard' + (force ? '?force=1' : ''));
+    dashboardError = '';
+  } catch (e) {
+    dashboardError = 'Could not scan sessions: ' + e.message;
+  }
+  if (scope === 'dashboard') paint();
+}
 function setView(next) {
-  view = next === 'graph' ? 'graph' : 'list';
+  view = ['graph', 'timeline'].includes(next) ? next : 'list';
   viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
 }
-viewButtons.forEach((b) => b.addEventListener('click', async () => {
+function setScope(next) {
+  scope = ['session', 'dashboard'].includes(next) ? next : 'mission';
+  scopeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scope === scope)));
+}
+viewButtons.forEach((b) => b.addEventListener('click', () => {
   if (b.dataset.view === view) return;
   setView(b.dataset.view); paint();
 }));
 scopeButtons.forEach((b) => b.addEventListener('click', () => {
   if (b.dataset.scope === scope) return;
-  scope = b.dataset.scope;
-  scopeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scope === scope)));
+  setScope(b.dataset.scope);
+  closeDrawer();
   paint();
   refreshSession();
+  refreshDashboard(true);
 }));
-function setScope(next) {
-  scope = next === 'session' ? 'session' : 'mission';
-  scopeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scope === scope)));
+
+// ---- Step details drawer ----
+function selectedStep() {
+  if (!selected) return null;
+  if (selected.mission === null) {
+    const st = lastState?.steps?.[selected.step - 1];
+    return st ? { step: { number: selected.step, ...st }, current: true, mission: lastState.mission } : null;
+  }
+  const missions = sessionFlow ? sessionMissions(sessionFlow) : [];
+  const m = missions[selected.mission];
+  const st = m?.steps?.[selected.step - 1];
+  return st ? { step: st, current: m === sessionFlow.currentMission, mission: m.mission } : null;
 }
+function artifactList(label, items, fmt) {
+  if (!items?.length) return '';
+  return '<h2>' + label + ' (' + items.length + ')</h2><ul class="chips">' + items.slice().reverse().map((x) => '<li>' + fmt(x.value) + '</li>').join('') + '</ul>';
+}
+function paintDrawerInfo() {
+  const found = selectedStep();
+  if (!found) { drawerInfo.innerHTML = '<p class="muted">This step no longer exists.</p>'; drawerControls.innerHTML = ''; return; }
+  const { step: st, mission } = found;
+  drawerTitle.textContent = 'Step ' + st.number;
+  const a = st.artifacts || {};
+  const kv = [
+    ['Status', '<span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span>' + ((st.idleTurns || 0) >= 3 && st.status === 'active' ? ' <span class="badge stalled">stalled ' + st.idleTurns + ' turns</span>' : '')],
+    ['Mission', esc(mission)],
+    ['Started', st.startedAt ? esc(stamp(st.startedAt)) : '<span class="muted">not started</span>'],
+    ['Finished', st.finishedAt ? esc(stamp(st.finishedAt)) : '<span class="muted">—</span>'],
+    ['Duration', st.startedAt ? esc(duration(st.startedAt, st.finishedAt)) + (st.finishedAt ? '' : ' so far') : '<span class="muted">—</span>'],
+    ['Updated', esc(stamp(st.updatedAt))],
+  ];
+  if (st.prompt) kv.push(['Prompt', esc(st.prompt.text) + ' <span class="muted">' + esc(time(st.prompt.at)) + '</span>']);
+  if (st.reply) kv.push(['Last reply', esc(st.reply.text) + ' <span class="muted">' + esc(time(st.reply.at)) + '</span>']);
+  if (st.evidence) kv.push(['Evidence', esc(st.evidence)]);
+  if (st.note) kv.push(['Note', esc(st.note)]);
+  const commitLinks = (sha) => '<code>' + esc(sha) + '</code>';
+  drawerInfo.innerHTML = '<p class="mission">' + esc(st.title) + '</p><dl class="kv">' + kv.map(([k, v]) => '<dt>' + k + '</dt><dd>' + v + '</dd>').join('') + '</dl>' +
+    artifactList('Files changed', a.files, (v) => '<code>' + esc(v) + '</code>') +
+    artifactList('Commits', a.commits, commitLinks) +
+    artifactList('Links', a.links, (v) => '<a href="' + esc(v) + '" target="_blank" rel="noopener">' + esc(v.replace('https://github.com/', '')) + '</a>') +
+    artifactList('Commands', a.commands, (v) => '<code>' + esc(v) + '</code>') +
+    (!a.files?.length && !a.commits?.length && !a.links?.length && !a.commands?.length ? '<p class="muted">No files, commits or commands recorded for this step yet.</p>' : '');
+}
+function paintDrawerControls() {
+  const found = selectedStep();
+  if (!found || !found.current) {
+    drawerControls.innerHTML = found ? '<p class="muted">Archived mission: read-only.</p>' : '';
+    return;
+  }
+  const st = found.step;
+  const total = lastState?.steps?.length || 0;
+  drawerControls.innerHTML =
+    '<h2>Ask Copilot</h2><div class="line controls"><div class="line">' +
+      '<button class="btn" data-ask="continue" data-ask-step="' + st.number + '">Continue this step</button>' +
+      '<button class="btn" data-ask="verify" data-ask-step="' + st.number + '">Verify this step</button>' +
+      '<button class="btn" data-ask="explain" data-ask-step="' + st.number + '">Explain status</button></div>' +
+      '<div class="muted">Sends a message to this chat as you.</div></div>' +
+    '<h2>Edit step</h2><div class="controls">' +
+      '<div class="line"><select class="txt" id="ed-status" aria-label="Status">' +
+        ['pending', 'active', 'done', 'blocked', 'skipped'].map((x) => '<option' + (x === st.status ? ' selected' : '') + '>' + x + '</option>').join('') +
+      '</select><input class="txt" id="ed-reason" placeholder="Evidence (done) or note (blocked)" aria-label="Evidence or note" />' +
+      '<button class="btn primary" id="ed-apply">Set status</button></div>' +
+      '<div class="line"><input class="txt" id="ed-title" aria-label="Step title" value="' + esc(st.title) + '" /><button class="btn" id="ed-rename">Rename</button></div>' +
+      '<div class="line"><button class="btn" id="ed-up"' + (st.number <= 1 ? ' disabled' : '') + '>Move up</button>' +
+        '<button class="btn" id="ed-down"' + (st.number >= total ? ' disabled' : '') + '>Move down</button>' +
+        '<button class="btn danger" id="ed-remove"' + (total <= 1 ? ' disabled' : '') + '>Remove step</button></div>' +
+      '<div class="line"><input class="txt" id="ed-new" placeholder="New step title" aria-label="New step title" /><button class="btn" id="ed-add">Add after this step</button></div>' +
+    '</div><div class="msg" id="ed-msg" aria-live="polite"></div>';
+  const msg = (text, ok) => { const m = document.getElementById('ed-msg'); if (m) { m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err'); } };
+  const edit = async (payload, okText, follow) => {
+    try {
+      const next = await api('./edit', { method: 'POST', body: JSON.stringify(payload) });
+      lastState = { ...next, settings: lastState?.settings }; last = '';
+      if (follow) selected = { mission: null, step: follow };
+      paint(); paintDrawerControls(); msg(okText, true); return true;
+    } catch (e) { msg(e.message, false); return false; }
+  };
+  document.getElementById('ed-apply').onclick = () => {
+    const status = document.getElementById('ed-status').value;
+    const reason = document.getElementById('ed-reason').value.trim();
+    edit({ op: 'status', step: st.number, status, evidence: status === 'done' ? reason : undefined, note: status !== 'done' && reason ? reason : undefined }, 'Status updated.');
+  };
+  document.getElementById('ed-rename').onclick = () => edit({ op: 'rename', step: st.number, title: document.getElementById('ed-title').value }, 'Renamed.');
+  document.getElementById('ed-up').onclick = () => edit({ op: 'move', step: st.number, direction: 'up' }, 'Moved up.', st.number - 1);
+  document.getElementById('ed-down').onclick = () => edit({ op: 'move', step: st.number, direction: 'down' }, 'Moved down.', st.number + 1);
+  const removeBtn = document.getElementById('ed-remove');
+  removeBtn.onclick = () => {
+    if (removeBtn.dataset.confirm !== '1') { removeBtn.dataset.confirm = '1'; removeBtn.textContent = 'Confirm remove'; return; }
+    edit({ op: 'remove', step: st.number }, 'Removed.').then((ok) => ok && closeDrawer());
+  };
+  document.getElementById('ed-add').onclick = () => edit({ op: 'add', after: st.number, title: document.getElementById('ed-new').value }, 'Step added.');
+}
+function openDrawer(mission, step) {
+  lastFocus = document.activeElement;
+  selected = { mission, step };
+  drawer.hidden = false; scrim.hidden = false;
+  paintDrawerInfo(); paintDrawerControls();
+  document.getElementById('drawer-close').focus();
+}
+function closeDrawer() {
+  if (drawer.hidden) return;
+  drawer.hidden = true; scrim.hidden = true; selected = null;
+  if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+}
+document.getElementById('drawer-close').addEventListener('click', closeDrawer);
+scrim.addEventListener('click', () => { closeDrawer(); closeModal(); });
+
+async function ask(action, step, button) {
+  if (button) { button.disabled = true; }
+  try {
+    await api('./ask', { method: 'POST', body: JSON.stringify({ action, step: Number(step) }) });
+    if (button) button.textContent = 'Sent ✓';
+  } catch (e) {
+    if (button) { button.textContent = 'Failed: ' + e.message; button.disabled = false; }
+  }
+}
+function handleActivate(target) {
+  const askBtn = target.closest('[data-ask]');
+  if (askBtn) { ask(askBtn.dataset.ask, askBtn.dataset.askStep, askBtn); return true; }
+  if (target.closest('[data-open-templates]')) { openTemplates(); return true; }
+  if (target.closest('[data-rescan]')) { refreshDashboard(true); return true; }
+  if (target.closest('summary')) return false;
+  const stepEl = target.closest('[data-step]');
+  if (stepEl && root.contains(stepEl)) {
+    const m = stepEl.dataset.mission;
+    openDrawer(m === undefined ? null : Number(m), Number(stepEl.dataset.step));
+    return true;
+  }
+  return false;
+}
+root.addEventListener('click', (e) => { if (handleActivate(e.target)) e.stopPropagation(); });
+root.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-step]')) { e.preventDefault(); handleActivate(e.target); }
+});
+drawerControls.addEventListener('click', (e) => { const b = e.target.closest('[data-ask]'); if (b) ask(b.dataset.ask, b.dataset.askStep, b); });
+
+// ---- Dialogs: templates and export ----
+function openModal(title, html) {
+  lastFocus = document.activeElement;
+  modalTitle.textContent = title; modalBody.innerHTML = html;
+  modal.hidden = false; scrim.hidden = false;
+  document.getElementById('modal-close').focus();
+}
+function closeModal() {
+  if (modal.hidden) return;
+  modal.hidden = true;
+  if (drawer.hidden) scrim.hidden = true;
+  if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+}
+document.getElementById('modal-close').addEventListener('click', closeModal);
+async function openTemplates() {
+  openModal('Mission templates', '<p class="muted">Loading templates…</p>');
+  let list = [];
+  try { list = (await api('./templates')).templates; } catch (e) { modalBody.innerHTML = '<p class="msg err">' + esc(e.message) + '</p>'; return; }
+  const hasPlan = !!lastState?.exists && (lastState.steps?.length || 0) > 0;
+  modalBody.innerHTML =
+    (hasPlan ? '<div class="notice">Applying a template starts a new mission; the current one moves to Full Session.</div>' : '') +
+    '<div class="controls"><input class="txt" id="tpl-mission" placeholder="Mission (optional; defaults to the template name)" aria-label="Mission" /></div>' +
+    list.map((t) => '<div class="tpl"><div class="thead"><strong>' + esc(t.name) + (t.builtIn ? '' : ' <span class="badge pending">yours</span>') + '</strong><span>' +
+      (t.builtIn ? '' : '<button class="btn danger" data-tpl-delete="' + esc(t.id) + '">Delete</button> ') +
+      '<button class="btn primary" data-tpl-apply="' + esc(t.id) + '">Apply</button></span></div>' +
+      '<div class="detail">' + t.steps.map((s, i) => (i + 1) + '. ' + esc(s)).join(' · ') + '</div></div>').join('') +
+    (hasPlan ? '<h2>Save the current plan as a template</h2><div class="controls"><div class="line"><input class="txt" id="tpl-name" placeholder="Template name" aria-label="Template name" />' +
+      '<button class="btn" id="tpl-save">Save</button></div></div>' : '') +
+    '<div class="msg" id="tpl-msg" aria-live="polite"></div>';
+  const msg = (text, ok) => { const m = document.getElementById('tpl-msg'); m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err'); };
+  modalBody.onclick = async (e) => {
+    const apply = e.target.closest('[data-tpl-apply]');
+    const del = e.target.closest('[data-tpl-delete]');
+    try {
+      if (apply) {
+        const next = await api('./templates', { method: 'POST', body: JSON.stringify({ action: 'apply', id: apply.dataset.tplApply, mission: document.getElementById('tpl-mission').value }) });
+        lastState = { ...next, settings: lastState?.settings }; last = ''; sessionText = '';
+        setScope('mission'); paint(); closeModal();
+      } else if (del) {
+        await api('./templates', { method: 'POST', body: JSON.stringify({ action: 'delete', id: del.dataset.tplDelete }) });
+        openTemplates();
+      } else if (e.target.id === 'tpl-save') {
+        await api('./templates', { method: 'POST', body: JSON.stringify({ action: 'save', name: document.getElementById('tpl-name').value }) });
+        openTemplates();
+      }
+    } catch (err) { msg(err.message, false); }
+  };
+}
+document.getElementById('templates-btn').addEventListener('click', (e) => { e.stopPropagation(); openTemplates(); });
+async function openExport() {
+  openModal('Export flow',
+    '<div class="controls"><div class="line"><select class="txt" id="ex-scope" aria-label="Export scope"><option value="mission">Current Mission</option><option value="session"' +
+    (scope === 'session' ? ' selected' : '') + '>Full Session</option></select>' +
+    '<select class="txt" id="ex-format" aria-label="Export format"><option value="markdown">Markdown</option><option value="mermaid">Mermaid</option></select>' +
+    '<button class="btn" id="ex-copy">Copy</button><button class="btn primary" id="ex-save">Save to session files</button></div>' +
+    '<textarea class="txt" id="ex-text" readonly aria-label="Exported text"></textarea><div class="msg" id="ex-msg" aria-live="polite"></div></div>');
+  const msg = (text, ok) => { const m = document.getElementById('ex-msg'); m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err'); };
+  const params = () => ({ scope: document.getElementById('ex-scope').value, format: document.getElementById('ex-format').value });
+  const load = async () => {
+    try {
+      const p = params();
+      const out = await api('./export?scope=' + p.scope + '&format=' + p.format);
+      document.getElementById('ex-text').value = out.text; msg('', true);
+    } catch (e) { msg(e.message, false); }
+  };
+  document.getElementById('ex-scope').onchange = load;
+  document.getElementById('ex-format').onchange = load;
+  document.getElementById('ex-copy').onclick = async () => {
+    const area = document.getElementById('ex-text');
+    try { await navigator.clipboard.writeText(area.value); msg('Copied.', true); }
+    catch { area.select(); try { document.execCommand('copy'); msg('Copied.', true); } catch { msg('Select the text and copy it manually.', false); } }
+  };
+  document.getElementById('ex-save').onclick = async () => {
+    try {
+      const out = await api('./export', { method: 'POST', body: JSON.stringify(params()) });
+      msg('Saved to ' + out.file, true);
+    } catch (e) { msg(e.message, false); }
+  };
+  load();
+}
+document.getElementById('export-btn').addEventListener('click', (e) => { e.stopPropagation(); openExport(); });
+
+// ---- Settings ----
 function setPanel(open) { panel.hidden = !open; gear.setAttribute('aria-expanded', String(open)); if (open) autoBox.focus(); }
 gear.addEventListener('click', (e) => { e.stopPropagation(); setPanel(panel.hidden); });
 panel.addEventListener('click', (e) => e.stopPropagation());
 document.addEventListener('click', () => setPanel(false));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { setPanel(false); gear.focus(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!panel.hidden) { setPanel(false); gear.focus(); }
+  else if (!modal.hidden) closeModal();
+  else closeDrawer();
+});
 autoBox.addEventListener('change', async () => {
   saving = true; autoBox.disabled = true; status.textContent = 'Saving…';
   try {
@@ -294,10 +720,9 @@ autoBox.addEventListener('change', async () => {
 });
 defaultViewBox.addEventListener('change', async () => {
   const previousDefault = lastState?.settings?.defaultView || 'list';
-  const nextDefault = defaultViewBox.value;
   saving = true; defaultViewBox.disabled = true; status.textContent = 'Saving…';
   try {
-    const saved = await postSettings({ defaultView: nextDefault });
+    const saved = await postSettings({ defaultView: defaultViewBox.value });
     if (lastState?.settings) lastState.settings.defaultView = saved.defaultView;
     setView(saved.defaultView);
     paint();
@@ -310,15 +735,16 @@ defaultViewBox.addEventListener('change', async () => {
 });
 defaultScopeBox.addEventListener('change', async () => {
   const previousDefault = lastState?.settings?.defaultScope || 'mission';
-  const nextDefault = defaultScopeBox.value;
   saving = true; defaultScopeBox.disabled = true; status.textContent = 'Saving…';
   try {
-    const saved = await postSettings({ defaultScope: nextDefault });
+    const saved = await postSettings({ defaultScope: defaultScopeBox.value });
     if (lastState?.settings) lastState.settings.defaultScope = saved.defaultScope;
     defaultScopeBox.value = saved.defaultScope;
     setScope(saved.defaultScope);
+    closeDrawer();
     paint();
     refreshSession();
+    refreshDashboard(true);
     status.textContent = 'Default saved. Applies to newly opened sessions.';
     last = '';
   } catch (e) {
@@ -343,6 +769,8 @@ async function tick() {
           setView(defaultViewBox.value);
           setScope(defaultScopeBox.value);
           viewInitialized = true;
+          refreshSession();
+          refreshDashboard(true);
         }
       }
       if (scope === 'mission' || initializeView) paint();
@@ -352,6 +780,9 @@ async function tick() {
 tick();
 setInterval(tick, 1500);
 setInterval(refreshSession, 1500);
+setInterval(() => refreshDashboard(false), 5000);
+// Keep "so far" durations fresh while nothing else changes.
+setInterval(() => { if (view === 'timeline' || selected) paint(); }, 30000);
 </script>
 </body>
 </html>`;
