@@ -543,7 +543,8 @@ function paintDrawerControls() {
     '<h2>Ask Copilot</h2><div class="line controls"><div class="line">' +
       '<button class="btn" data-ask="continue" data-ask-step="' + st.number + '">Continue this step</button>' +
       '<button class="btn" data-ask="verify" data-ask-step="' + st.number + '">Verify this step</button>' +
-      '<button class="btn" data-ask="explain" data-ask-step="' + st.number + '">Explain status</button></div>' +
+      '<button class="btn" data-ask="explain" data-ask-step="' + st.number + '">Explain status</button>' +
+      '<button class="btn" data-ask="nested" data-ask-step="' + st.number + '" title="Copilot opens a nested session for this step and continues the flow when it reports back">Start in nested session</button></div>' +
       '<div class="muted">Sends a message to this chat as you.</div></div>';
 }function openDrawer(mission, step) {
   lastFocus = document.activeElement;

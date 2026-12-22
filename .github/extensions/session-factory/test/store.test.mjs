@@ -289,11 +289,12 @@ test("skipped steps are excluded from the progress total", () => {
     assert.deepEqual(summarize(s).progress, { done: 0, total: 2 });
 });
 
-test("step details drawer has no canvas plan editing controls", async () => {
+test("step details drawer offers Ask Copilot actions, including a nested session, but no editing", async () => {
     const { renderPage } = await import("../canvas-page.mjs");
     const html = renderPage("test-token");
     assert.doesNotMatch(html, /Edit step|ed-status|ed-rename|ed-add|ed-remove|\.\/edit/);
     assert.match(html, /Continue this step/);
+    assert.match(html, /data-ask="nested"[^>]*>Start in nested session</);
 });
 test("an active step stalls after turns without plan updates", () => {
     let s = updateStep(plan(), { step: 1, status: "active" });

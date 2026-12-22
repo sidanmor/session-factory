@@ -64,8 +64,11 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   and the files changed, commits, GitHub links and shell commands recorded while it was active.
   Files come from built-in edit tools (`fileEdits`), commits and links are parsed from tool
   output, and the extension ignores its own `mission_flow_*` tools.
-- **Ask Copilot.** *Continue this step*, *Verify this step* and *Explain status* send a
-  `[Session Flow] …` message to the chat as you (`session.send`).
+- **Ask Copilot.** *Continue this step*, *Verify this step*, *Explain status* and *Start in nested
+  session* send a `[Session Flow] …` message to the chat as you (`session.send` on the joined
+  session). *Start in nested session* asks Copilot to mark the step active, open a coordinated
+  nested session (`create_session`) with the mission and step list to carry out that step, then
+  verify its report, mark the step done and continue the flow.
 - **Stalled-step alerts.** When the active step goes 3 completed turns without a plan update, the
   canvas shows a banner (with Continue/Verify buttons) and the per-prompt reminder asks the agent
   to finish it, mark it blocked, or revise the plan.

@@ -61,6 +61,12 @@ const ASK_ACTIONS = {
     continue: (n, title) => `Continue working on step ${n}: "${title}". Keep the mission flow updated.`,
     verify: (n, title) => `Verify step ${n}: "${title}". Check the real state (files, tests, git); if it is complete, mark it done with evidence, otherwise say what is missing.`,
     explain: (n, title) => `Explain the status of step ${n}: "${title}" — what was done, what is left, and any risks. Do not change code.`,
+    nested: (n, title, state) => [
+        `Start step ${n}: "${title}" in a new nested session.`,
+        `Mark step ${n} active, then call create_session (nested under this session, coordinating with you) with a kickoff prompt that gives the mission "${state.mission}", the full ordered step list with current statuses, and asks it to carry out step ${n}, verify the result and report back.`,
+        `Plan steps: ${state.steps.map((s, i) => `${i + 1}. [${s.status}] ${s.title}`).join("; ")}.`,
+        `When the nested session reports back, verify its work, mark step ${n} done with evidence (or blocked with a note) and continue the flow from the next step.`,
+    ].join(" "),
 };
 
 let session; // assigned once joinSession resolves
@@ -394,7 +400,10 @@ async function startServer(getSession) {
                 const state = await loadState(missionFilePath(ws));
                 const step = state?.steps?.[Number(body.step) - 1];
                 if (!step) return sendJson(400, { error: `Step ${body.step} does not exist.` });
-                await live.send({ prompt: `${ASK_PREFIX} ${build(Number(body.step), step.title)}` });
+                // Send through the joined session: the canvas host's session handle
+                // accepts send() but never delivers the prompt to the chat.
+                const target = session && session.sessionId === live.sessionId ? session : live;
+                await target.send({ prompt: `${ASK_PREFIX} ${build(Number(body.step), step.title, state)}` });
                 sendJson(200, { sent: true });
                 return;
             }
