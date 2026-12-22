@@ -54,6 +54,7 @@ export function renderPage(token) {
   .seg button { border: 0; background: transparent; color: inherit; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
   .seg button + button { border-left: 1px solid var(--border); }
   .seg button[aria-pressed="true"] { background: var(--active); color: var(--color-white, #fff); }
+  .toolbar > button.btn[aria-pressed="true"] { background: var(--active); border-color: var(--active); color: var(--color-white, #fff); }
   .icon { min-width: 30px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 8px; }
   .icon.gear { font-size: 16px; }
   .icon:hover, .icon[aria-expanded="true"] { border-color: var(--active); }
@@ -136,8 +137,8 @@ export function renderPage(token) {
   <div class="seg" role="group" aria-label="Flow scope">
     <button type="button" data-scope="mission" aria-pressed="true">Current Mission</button>
     <button type="button" data-scope="session" aria-pressed="false">Full Session</button>
-    <button type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
   </div>
+  <button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
   <div class="seg" role="group" aria-label="Session Flow view" id="view-seg">
     <button type="button" id="view-list" data-view="list" aria-pressed="true">List</button>
     <button type="button" id="view-graph" data-view="graph" aria-pressed="false">Graph</button>
