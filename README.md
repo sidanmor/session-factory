@@ -28,7 +28,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   written atomically (temp file + rename) and all writes are serialized in-process.
 - **Agent tools.** `mission_flow_get`, `mission_flow_set_plan`, `mission_flow_update_step`,
   `mission_flow_set_blocker`. Marking a step `done` is rejected without `evidence`; `blocked`
-  requires a `note`. Only one step can be `active`.
+  requires a `note`; `skipped` removes a step from progress totals. Only one step can be `active`.
 - **Per-turn guidance.** The `onUserPromptSubmitted` hook records a ≤120-character prompt excerpt
   in the activity trail and, while a mission exists, injects a short `additionalContext` reminder
   (mission, progress, active step, blocker, previous-turn outcome) that points to the skill.
@@ -57,17 +57,13 @@ reconstructed.
 
 Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to show mission progress.
 
-## Step details, editing and more
+## Step details and more
 
 - **Step details.** Click any step (List, Graph or Timeline) to open a drawer with its status,
   start/finish time and duration, the prompt that started it, the latest reply excerpt, evidence,
   and the files changed, commits, GitHub links and shell commands recorded while it was active.
   Files come from built-in edit tools (`fileEdits`), commits and links are parsed from tool
   output, and the extension ignores its own `mission_flow_*` tools.
-- **Edit from the canvas.** On the current mission the drawer can set a step's status (done still
-  needs evidence, recorded with a `User:` prefix; blocked needs a note; steps can be `skipped`),
-  rename, move up or down, remove, or add a step after it. Edits appear in the activity trail as
-  "by you". Skipped steps don't count toward the progress total.
 - **Ask Copilot.** *Continue this step*, *Verify this step* and *Explain status* send a
   `[Session Flow] …` message to the chat as you (`session.send`).
 - **Stalled-step alerts.** When the active step goes 3 completed turns without a plan update, the

@@ -10,7 +10,6 @@ export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"]
 export const TURN_OUTCOMES = ["completed", "interrupted", "error"];
 export const MAX_ACTIVITY = 40;
 export const STALL_TURNS = 3;
-export const EDIT_OPS = ["add", "rename", "move", "remove", "status"];
 const MAX_PROMPT_CHARS = 120;
 const MAX_REPLY_CHARS = 240;
 const ARTIFACT_LIMITS = { files: 30, commands: 10, commits: 10, links: 10 };
@@ -137,7 +136,7 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
  * Change one step's status. Completion requires concrete evidence: callers
  * must never mark a step done purely because a reply claims it is done.
  */
-export function updateStep(prev, { step, status, evidence, note, by }, now = new Date().toISOString()) {
+export function updateStep(prev, { step, status, evidence, note }, now = new Date().toISOString()) {
     if (!prev || prev.steps.length === 0) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
     if (!STEP_STATUSES.includes(status)) {
         throw new MissionFlowError(`status must be one of ${STEP_STATUSES.join(", ")}.`);
@@ -182,64 +181,13 @@ export function updateStep(prev, { step, status, evidence, note, by }, now = new
         state.blocker = null;
     }
 
-    touchPlan(state, `Step ${i + 1} → ${status}${by === "user" ? " (by you)" : ""}: ${target.title}`, now);
+    touchPlan(state, `Step ${i + 1} → ${status}: ${target.title}`, now);
     return state;
 }
 
 function startTiming(state, step, now) {
     step.startedAt ??= now;
     if (!step.prompt && state.lastPrompt) step.prompt = state.lastPrompt;
-}
-
-function remapBlocker(state, mapIndex) {
-    if (!state.blocker?.step) return;
-    const next = mapIndex(state.blocker.step - 1);
-    state.blocker = next === null ? null : { ...state.blocker, step: next + 1 };
-}
-
-/**
- * Edit the current plan from the canvas. User edits go through the same
- * validation as agent updates (done still needs evidence, blocked a note).
- */
-export function editPlan(prev, edit, now = new Date().toISOString()) {
-    if (!prev?.mission || prev.steps.length === 0) {
-        throw new MissionFlowError("No mission plan exists yet; set a plan first.");
-    }
-    const { op } = edit ?? {};
-    if (!EDIT_OPS.includes(op)) throw new MissionFlowError(`op must be one of ${EDIT_OPS.join(", ")}.`);
-    if (op === "status") return updateStep(prev, { ...edit, by: "user" }, now);
-
-    const state = clone(prev);
-    if (op === "add") {
-        const title = oneLine(edit.title, 200);
-        if (!title) throw new MissionFlowError("A new step needs a title.");
-        const at = edit.after === undefined || edit.after === null ? state.steps.length : stepIndex(state, edit.after) + 1;
-        state.steps.splice(at, 0, { title, status: "pending", updatedAt: now });
-        remapBlocker(state, (i) => (i >= at ? i + 1 : i));
-        touchPlan(state, `Step ${at + 1} added by you: ${title}`, now);
-        return state;
-    }
-    const i = stepIndex(state, edit.step);
-    const target = state.steps[i];
-    if (op === "rename") {
-        const title = oneLine(edit.title, 200);
-        if (!title) throw new MissionFlowError("A step title cannot be empty.");
-        target.title = title;
-        target.updatedAt = now;
-        touchPlan(state, `Step ${i + 1} renamed by you: ${title}`, now);
-    } else if (op === "move") {
-        const j = edit.direction === "up" ? i - 1 : edit.direction === "down" ? i + 1 : -1;
-        if (j < 0 || j >= state.steps.length) throw new MissionFlowError("The step cannot move further in that direction.");
-        [state.steps[i], state.steps[j]] = [state.steps[j], state.steps[i]];
-        remapBlocker(state, (k) => (k === i ? j : k === j ? i : k));
-        touchPlan(state, `Step moved by you to position ${j + 1}: ${target.title}`, now);
-    } else if (op === "remove") {
-        if (state.steps.length === 1) throw new MissionFlowError("A plan needs at least one step.");
-        state.steps.splice(i, 1);
-        remapBlocker(state, (k) => (k === i ? null : k > i ? k - 1 : k));
-        touchPlan(state, `Step ${i + 1} removed by you: ${target.title}`, now);
-    }
-    return state;
 }
 
 /** Attach the latest root-agent reply excerpt to the active step. */

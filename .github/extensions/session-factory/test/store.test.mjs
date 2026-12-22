@@ -10,7 +10,6 @@ import {
     STALL_TURNS,
     contextReminder,
     createDraft,
-    editPlan,
     recordReply,
     recordToolActivity,
     loadState,
@@ -290,24 +289,12 @@ test("skipped steps are excluded from the progress total", () => {
     assert.deepEqual(summarize(s).progress, { done: 0, total: 2 });
 });
 
-test("canvas edits add, rename, move and remove steps and keep the blocker attached", () => {
-    let s = setBlocker(plan(), { step: 2, reason: "Waiting" });
-    s = editPlan(s, { op: "add", title: "Docs", after: 1 });
-    assert.deepEqual(s.steps.map((x) => x.title), ["Design", "Docs", "Build", "Test"]);
-    assert.equal(s.blocker.step, 3);
-    s = editPlan(s, { op: "move", step: 3, direction: "up" });
-    assert.deepEqual(s.steps.map((x) => x.title), ["Design", "Build", "Docs", "Test"]);
-    assert.equal(s.blocker.step, 2);
-    s = editPlan(s, { op: "rename", step: 4, title: "Verify" });
-    assert.equal(s.steps[3].title, "Verify");
-    s = editPlan(s, { op: "remove", step: 2 });
-    assert.equal(s.blocker, null);
-    assert.throws(() => editPlan(s, { op: "status", step: 1, status: "done" }), MissionFlowError);
-    s = editPlan(s, { op: "status", step: 1, status: "done", evidence: "User: reviewed" });
-    assert.match(s.activity.at(-1).text, /by you/);
-    assert.throws(() => editPlan(s, { op: "move", step: 1, direction: "up" }), MissionFlowError);
+test("step details drawer has no canvas plan editing controls", async () => {
+    const { renderPage } = await import("../canvas-page.mjs");
+    const html = renderPage("test-token");
+    assert.doesNotMatch(html, /Edit step|ed-status|ed-rename|ed-add|ed-remove|\.\/edit/);
+    assert.match(html, /Continue this step/);
 });
-
 test("an active step stalls after turns without plan updates", () => {
     let s = updateStep(plan(), { step: 1, status: "active" });
     s = recordTurnEnd(s, { outcome: "completed" });

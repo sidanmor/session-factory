@@ -33,7 +33,6 @@ import {
     MissionFlowError,
     contextReminder,
     createDraft,
-    editPlan,
     loadState,
     missionFilePath,
     needsPlan,
@@ -370,7 +369,7 @@ async function startServer(getSession) {
             const ws = workspaceOrNull(live);
             const url = new URL(req.url ?? "/", "http://127.0.0.1");
             const authorized = req.headers["x-session-factory-token"] === token;
-            const protectedRoutes = ["/session-flow", "/edit", "/ask", "/templates", "/export", "/dashboard", "/open-session"];
+            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/export", "/dashboard", "/open-session"];
             if (protectedRoutes.includes(url.pathname) && !authorized) {
                 sendJson(403, { error: "forbidden" });
                 return;
@@ -386,20 +385,6 @@ async function startServer(getSession) {
             };
             if (url.pathname === "/session-flow" && req.method === "GET") {
                 sendJson(200, { ...(await sessionSummary()), settings: await loadSettings() });
-                return;
-            }
-            if (url.pathname === "/edit" && req.method === "POST") {
-                if (!ws) return sendJson(400, { error: "This session has no workspace." });
-                const body = await readJsonBody(req);
-                if (body.op === "status" && body.status === "done" && body.evidence && !/^user:/i.test(body.evidence)) {
-                    body.evidence = `User: ${body.evidence}`;
-                }
-                try {
-                    const next = await withState(ws, (cur) => editPlan(cur, body));
-                    sendJson(200, summarize(next));
-                } catch (err) {
-                    if (!userError(err)) throw err;
-                }
                 return;
             }
             if (url.pathname === "/ask" && req.method === "POST") {

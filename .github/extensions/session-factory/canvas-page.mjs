@@ -317,7 +317,7 @@ function render(s) {
     : listView(s);
   return '<h1>Mission</h1>' + tag + '<p class="mission">' + esc(s.mission) + '</p>' +
     progressSummary(s) + turn + blocker + stalledBanner(s.stalledStep) +
-    '<div class="muted">Click a step for details, Ask Copilot and editing.</div>' + body + activityList(s);
+    '<div class="muted">Click a step for details or Ask Copilot.</div>' + body + activityList(s);
 }
 function sessionMissions(s) {
   return [...s.pastMissions, ...(s.currentMission ? [s.currentMission] : [])];
@@ -539,49 +539,13 @@ function paintDrawerControls() {
     return;
   }
   const st = found.step;
-  const total = lastState?.steps?.length || 0;
   drawerControls.innerHTML =
     '<h2>Ask Copilot</h2><div class="line controls"><div class="line">' +
       '<button class="btn" data-ask="continue" data-ask-step="' + st.number + '">Continue this step</button>' +
       '<button class="btn" data-ask="verify" data-ask-step="' + st.number + '">Verify this step</button>' +
       '<button class="btn" data-ask="explain" data-ask-step="' + st.number + '">Explain status</button></div>' +
-      '<div class="muted">Sends a message to this chat as you.</div></div>' +
-    '<h2>Edit step</h2><div class="controls">' +
-      '<div class="line"><select class="txt" id="ed-status" aria-label="Status">' +
-        ['pending', 'active', 'done', 'blocked', 'skipped'].map((x) => '<option' + (x === st.status ? ' selected' : '') + '>' + x + '</option>').join('') +
-      '</select><input class="txt" id="ed-reason" placeholder="Evidence (done) or note (blocked)" aria-label="Evidence or note" />' +
-      '<button class="btn primary" id="ed-apply">Set status</button></div>' +
-      '<div class="line"><input class="txt" id="ed-title" aria-label="Step title" value="' + esc(st.title) + '" /><button class="btn" id="ed-rename">Rename</button></div>' +
-      '<div class="line"><button class="btn" id="ed-up"' + (st.number <= 1 ? ' disabled' : '') + '>Move up</button>' +
-        '<button class="btn" id="ed-down"' + (st.number >= total ? ' disabled' : '') + '>Move down</button>' +
-        '<button class="btn danger" id="ed-remove"' + (total <= 1 ? ' disabled' : '') + '>Remove step</button></div>' +
-      '<div class="line"><input class="txt" id="ed-new" placeholder="New step title" aria-label="New step title" /><button class="btn" id="ed-add">Add after this step</button></div>' +
-    '</div><div class="msg" id="ed-msg" aria-live="polite"></div>';
-  const msg = (text, ok) => { const m = document.getElementById('ed-msg'); if (m) { m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err'); } };
-  const edit = async (payload, okText, follow) => {
-    try {
-      const next = await api('./edit', { method: 'POST', body: JSON.stringify(payload) });
-      lastState = { ...next, settings: lastState?.settings }; last = '';
-      if (follow) selected = { mission: null, step: follow };
-      paint(); paintDrawerControls(); msg(okText, true); return true;
-    } catch (e) { msg(e.message, false); return false; }
-  };
-  document.getElementById('ed-apply').onclick = () => {
-    const status = document.getElementById('ed-status').value;
-    const reason = document.getElementById('ed-reason').value.trim();
-    edit({ op: 'status', step: st.number, status, evidence: status === 'done' ? reason : undefined, note: status !== 'done' && reason ? reason : undefined }, 'Status updated.');
-  };
-  document.getElementById('ed-rename').onclick = () => edit({ op: 'rename', step: st.number, title: document.getElementById('ed-title').value }, 'Renamed.');
-  document.getElementById('ed-up').onclick = () => edit({ op: 'move', step: st.number, direction: 'up' }, 'Moved up.', st.number - 1);
-  document.getElementById('ed-down').onclick = () => edit({ op: 'move', step: st.number, direction: 'down' }, 'Moved down.', st.number + 1);
-  const removeBtn = document.getElementById('ed-remove');
-  removeBtn.onclick = () => {
-    if (removeBtn.dataset.confirm !== '1') { removeBtn.dataset.confirm = '1'; removeBtn.textContent = 'Confirm remove'; return; }
-    edit({ op: 'remove', step: st.number }, 'Removed.').then((ok) => ok && closeDrawer());
-  };
-  document.getElementById('ed-add').onclick = () => edit({ op: 'add', after: st.number, title: document.getElementById('ed-new').value }, 'Step added.');
-}
-function openDrawer(mission, step) {
+      '<div class="muted">Sends a message to this chat as you.</div></div>';
+}function openDrawer(mission, step) {
   lastFocus = document.activeElement;
   selected = { mission, step };
   drawer.hidden = false; scrim.hidden = false;

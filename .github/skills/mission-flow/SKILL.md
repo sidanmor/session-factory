@@ -27,11 +27,9 @@ all saved missions and the session's user requests.
 
 The canvas also records, per step, its timing, the prompt that started it, the latest reply
 excerpt and the files, commits, links and commands from tool calls while it is active, so keep
-the right step `active` while you work. The user can edit the plan from the canvas (status,
-rename, move, add, remove) and send `[Session Flow] …` requests such as "Continue/Verify/Explain
-step N"; treat those as normal user requests and re-read the plan with `mission_flow_get` first,
-since the user may have changed it. Evidence prefixed `User:` was entered by the user.
-
+the right step `active` while you work. Ask Copilot actions send `[Session Flow] …` requests such
+as "Continue/Verify/Explain step N"; treat those as normal user requests and re-read the plan
+with `mission_flow_get` first.
 **Stalled steps.** If the reminder says the active step is stalled (several turns without a plan
 update), finish it and mark it done with evidence, mark it `blocked` with a note, or revise the
 plan. Don't just re-mark it active to silence the alert.
