@@ -22,6 +22,7 @@
 //   canvas-page.mjs  HTML page rendered by the canvas
 //   test/            node:test suite
 
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -300,6 +301,24 @@ function trackTurnEnd(outcome, detail) {
     ).catch((err) => session?.log(`session-factory: failed to record turn end: ${err.message}`, { level: "warning" }));
 }
 
+// The app's deep link for a session; the id is the session-state folder name.
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const sessionAppUrl = (id) => `ghapp://sessions/${id}`;
+
+// The canvas iframe can't open custom URL schemes, so ask the OS to open the
+// deep link; the GitHub Copilot app handles ghapp:// and switches to the session.
+function openSessionInApp(id) {
+    const target = sessionAppUrl(id);
+    const [cmd, args] = process.platform === "win32" ? ["explorer.exe", [target]]
+        : process.platform === "darwin" ? ["open", [target]]
+        : ["xdg-open", [target]];
+    return new Promise((resolve, reject) => {
+        const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+        child.once("error", reject);
+        child.once("spawn", () => { child.unref(); resolve(); });
+    });
+}
+
 function readJsonBody(req, limit = 4096) {
     return new Promise((resolve, reject) => {
         let body = "";
@@ -336,7 +355,7 @@ async function startServer(getSession) {
             const ws = workspaceOrNull(live);
             const url = new URL(req.url ?? "/", "http://127.0.0.1");
             const authorized = req.headers["x-session-factory-token"] === token;
-            const protectedRoutes = ["/session-flow", "/edit", "/ask", "/templates", "/export", "/dashboard"];
+            const protectedRoutes = ["/session-flow", "/edit", "/ask", "/templates", "/export", "/dashboard", "/open-session"];
             if (protectedRoutes.includes(url.pathname) && !authorized) {
                 sendJson(403, { error: "forbidden" });
                 return;
@@ -423,6 +442,15 @@ async function startServer(getSession) {
                 await mkdir(dirname(file), { recursive: true });
                 await writeFile(file, text, "utf-8");
                 sendJson(200, { scope, format, text, file });
+                return;
+            }
+            if (url.pathname === "/open-session" && req.method === "POST") {
+                const { id } = await readJsonBody(req);
+                if (!SESSION_ID_RE.test(String(id ?? "")) || !ws) return sendJson(400, { error: "Invalid session id." });
+                const { sessions } = await scanSessions(dirname(ws), { currentSessionId: live?.sessionId });
+                if (!sessions.some((s) => s.id === id)) return sendJson(404, { error: "Unknown session." });
+                await openSessionInApp(id);
+                sendJson(200, { opened: true, url: sessionAppUrl(id) });
                 return;
             }
             if (url.pathname === "/dashboard" && req.method === "GET") {

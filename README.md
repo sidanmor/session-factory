@@ -82,7 +82,9 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   start to finish.
 - **All Sessions.** A third scope that scans `~/.copilot/session-state/*` for mission-flow files
   (cached 15 s, *Rescan* to refresh) and shows each session's name, mission, progress, active
-  step, and stalled/blocked/running flags. It is read-only.
+  step, and stalled/blocked/running flags. Click a card (or press Enter on it) to jump to that
+  session: the extension opens the app deep link `ghapp://sessions/<id>` through the OS, since
+  the canvas iframe can't open custom URL schemes itself. Only sessions found by the scan can be opened.
 
 All canvas endpoints other than `/state` require the per-server token.
 ## Automatic mission flow
