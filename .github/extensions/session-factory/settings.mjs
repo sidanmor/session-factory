@@ -8,7 +8,17 @@ import { dirname, join } from "node:path";
 
 export const VIEWS = Object.freeze(["list", "graph", "timeline"]);
 export const SCOPES = Object.freeze(["mission", "session", "factory", "dashboard"]);
-export const DEFAULT_SETTINGS = Object.freeze({ autoMissionFlow: true, defaultView: "list", defaultScope: "mission" });
+export const DEFAULT_SETTINGS = Object.freeze({
+    autoMissionFlow: true,
+    autoAnswerRecommendedChoices: true,
+    decisionTimeoutSeconds: 60,
+    defaultView: "list",
+    defaultScope: "mission",
+});
+
+export function isValidDecisionTimeoutSeconds(value) {
+    return Number.isInteger(value) && value >= 1 && value <= 86400;
+}
 
 export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(homedir(), ".copilot")) {
     return join(copilotHome, "extensions", "session-factory", "artifacts", "settings.json");
@@ -17,6 +27,12 @@ export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(
 export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     const out = { ...base };
     if (raw && typeof raw.autoMissionFlow === "boolean") out.autoMissionFlow = raw.autoMissionFlow;
+    if (raw && typeof raw.autoAnswerRecommendedChoices === "boolean") {
+        out.autoAnswerRecommendedChoices = raw.autoAnswerRecommendedChoices;
+    }
+    if (raw && isValidDecisionTimeoutSeconds(raw.decisionTimeoutSeconds)) {
+        out.decisionTimeoutSeconds = raw.decisionTimeoutSeconds;
+    }
     if (raw && VIEWS.includes(raw.defaultView)) out.defaultView = raw.defaultView;
     else if (raw && VIEWS.includes(raw.view)) out.defaultView = raw.view;
     if (raw && SCOPES.includes(raw.defaultScope)) out.defaultScope = raw.defaultScope;

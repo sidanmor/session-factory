@@ -88,7 +88,7 @@ export function renderPage(token) {
   .row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
   .row input { margin-top: 3px; }
   .setting { display: grid; gap: 4px; margin-top: 12px; font-size: 12px; }
-  .setting select { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
+  .setting select, .setting input { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
   fieldset.setting { border: 0; padding: 0; min-width: 0; }
   fieldset.setting legend { padding: 0; margin-bottom: 4px; }
   fieldset.setting .catalog-picker { max-height: 22vh; }
@@ -212,6 +212,7 @@ export function renderPage(token) {
   .run-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
   .run-head h2 { margin: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .run-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+  .decision-timeouts { padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--warn); }
 </style>
 </head>
 <body>
@@ -241,6 +242,15 @@ export function renderPage(token) {
         <div class="muted">Open this canvas in every session, draft the mission from the chat, and have Copilot keep the plan updated on every prompt and answer.</div>
       </span>
     </label>
+    <label class="row">
+      <input type="checkbox" id="auto-answer" />
+      <span>Auto-answer recommended choices
+        <div class="muted">After the timeout, submit only agent-initiated forms where every field has an explicit, valid recommended choice. Other prompts always wait for you.</div>
+      </span>
+    </label>
+    <label class="setting" for="decision-timeout">Decision timeout (seconds)
+      <input type="number" id="decision-timeout" min="1" max="86400" step="1" />
+    </label>
     <label class="setting" for="default-view">Default view
       <select id="default-view">
         <option value="list">List</option>
@@ -259,6 +269,7 @@ export function renderPage(token) {
     <div class="muted" id="settings-status" aria-live="polite"></div>
   </div>
 </div>
+<div class="decision-timeouts" id="decision-timeouts" role="status" aria-live="polite" hidden></div>
 <div id="root"><p class="muted">Loading session flow…</p></div>
 <div class="scrim" id="scrim" hidden></div>
 <aside class="drawer" id="drawer" hidden role="dialog" aria-label="Step details">
@@ -670,6 +681,9 @@ function renderDashboard(d) {
 const gear = document.getElementById('gear');
 const panel = document.getElementById('panel');
 const autoBox = document.getElementById('auto');
+const autoAnswerBox = document.getElementById('auto-answer');
+const decisionTimeoutBox = document.getElementById('decision-timeout');
+const decisionTimeoutStatus = document.getElementById('decision-timeouts');
 const defaultViewBox = document.getElementById('default-view');
 const defaultScopeBox = document.getElementById('default-scope');
 const status = document.getElementById('settings-status');
@@ -701,6 +715,14 @@ let lastFocus = null;
 
 async function postSettings(patch) {
   return api('./settings', { method: 'POST', body: JSON.stringify(patch) });
+}
+function updateDecisionTimeoutStatus() {
+  const deadlines = lastState?.decisionTimeouts || [];
+  decisionTimeoutStatus.hidden = deadlines.length === 0;
+  decisionTimeoutStatus.textContent = deadlines.map((item) => {
+    const seconds = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1000));
+    return 'Recommended choice will be submitted in ' + seconds + 's: ' + item.question;
+  }).join(' · ');
 }
 function paint() {
   viewSeg.hidden = scope === 'dashboard' || scope === 'factory';
@@ -1394,6 +1416,33 @@ autoBox.addEventListener('change', async () => {
     status.textContent = 'Could not save the setting. Try again.';
   } finally { saving = false; autoBox.disabled = false; }
 });
+autoAnswerBox.addEventListener('change', async () => {
+  saving = true; autoAnswerBox.disabled = true; status.textContent = 'Saving…';
+  try {
+    const saved = await postSettings({ autoAnswerRecommendedChoices: autoAnswerBox.checked });
+    autoAnswerBox.checked = !!saved.autoAnswerRecommendedChoices;
+    status.textContent = 'Saved. Applies to all sessions.';
+    last = ''; tick();
+  } catch (e) {
+    autoAnswerBox.checked = !autoAnswerBox.checked;
+    status.textContent = 'Could not save the setting. Try again.';
+  } finally { saving = false; autoAnswerBox.disabled = false; }
+});
+decisionTimeoutBox.addEventListener('change', async () => {
+  const previousTimeout = lastState?.settings?.decisionTimeoutSeconds || 60;
+  const value = Number(decisionTimeoutBox.value);
+  saving = true; decisionTimeoutBox.disabled = true; status.textContent = 'Saving…';
+  try {
+    const saved = await postSettings({ decisionTimeoutSeconds: value });
+    if (lastState?.settings) lastState.settings.decisionTimeoutSeconds = saved.decisionTimeoutSeconds;
+    decisionTimeoutBox.value = saved.decisionTimeoutSeconds;
+    status.textContent = 'Saved. Applies to new decision prompts.';
+    last = '';
+  } catch (e) {
+    decisionTimeoutBox.value = previousTimeout;
+    status.textContent = 'Could not save the timeout. Enter a whole number from 1 to 86400.';
+  } finally { saving = false; decisionTimeoutBox.disabled = false; }
+});
 defaultViewBox.addEventListener('change', async () => {
   const previousDefault = lastState?.settings?.defaultView || 'list';
   saving = true; defaultViewBox.disabled = true; status.textContent = 'Saving…';
@@ -1439,6 +1488,8 @@ async function tick() {
       const initializeView = !viewInitialized && !!lastState.settings;
       if (lastState.settings) {
         autoBox.checked = !!lastState.settings.autoMissionFlow;
+        if (!saving) autoAnswerBox.checked = !!lastState.settings.autoAnswerRecommendedChoices;
+        if (!saving) decisionTimeoutBox.value = lastState.settings.decisionTimeoutSeconds || 60;
         if (!saving) defaultViewBox.value = lastState.settings.defaultView || 'list';
         if (!saving) defaultScopeBox.value = lastState.settings.defaultScope || 'mission';
         if (initializeView) {
@@ -1449,12 +1500,14 @@ async function tick() {
           refreshDashboard(true);
         }
       }
+      updateDecisionTimeoutStatus();
       if (scope === 'mission' || scope === 'factory' || initializeView) paint();
     }
   } catch (e) { /* extension may be reloading; keep last render */ }
 }
 tick();
 setInterval(tick, 1500);
+setInterval(updateDecisionTimeoutStatus, 1000);
 setInterval(refreshSession, 1500);
 setInterval(() => refreshDashboard(false), 5000);
 // Keep "so far" durations fresh while nothing else changes.

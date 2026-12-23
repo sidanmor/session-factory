@@ -12,7 +12,8 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/extension.mjs` | Extension entry (scaffolded with `extensions_manage scaffold kind=canvas`): tools, hook, session-event observers, canvas. |
 | `.github/extensions/session-factory/extension.json` | Canvas declaration (`session-factory`) and its read-only `get_mission_flow` action. |
 | `.github/extensions/session-factory/store.mjs` | Pure state transitions and JSON persistence. |
-| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, default view and default flow). |
+| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, decision timeout, default view and default flow). |
+| `.github/extensions/session-factory/decisions.mjs` | Validates and submits explicit default choices for eligible agent-initiated forms. |
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events. |
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
 | `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
@@ -43,7 +44,12 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   step to Mission complete, with arrows colored by progress — and the ⚙ settings button. The
   toolbar switch is local to the open canvas. Settings include a **Default view** selector
   (List, Graph or Timeline) and a **Default flow** selector (Current Mission, Full Session, Session Factory or All Sessions); both
-  apply to newly opened canvases and are remembered across sessions.
+  apply to newly opened canvases and are remembered across sessions. **Auto-answer recommended
+  choices** is enabled by default with a **Decision timeout** of 60 seconds. At expiry, Session
+  Factory submits defaults only for agent-initiated structured forms where every field has an
+  explicit default that matches an allowed choice; it shows the countdown in the canvas. Legacy
+  choice prompts, forms without complete valid defaults, MCP-originated prompts, and approval or
+  permission requests are never auto-answered. Disabling the setting cancels active countdowns.
   Settings are saved through a per-server-token POST.
 
 Use **Current Mission / Full Session** to switch between the current checklist and the session

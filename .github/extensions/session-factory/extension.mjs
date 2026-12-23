@@ -72,7 +72,8 @@ import {
     summarizeSession,
     updateStep,
 } from "./store.mjs";
-import { SCOPES, VIEWS, loadSettings, saveSettings } from "./settings.mjs";
+import { SCOPES, VIEWS, isValidDecisionTimeoutSeconds, loadSettings, saveSettings } from "./settings.mjs";
+import { recommendedFormValues, submitRecommendedDecision } from "./decisions.mjs";
 import { renderPage } from "./canvas-page.mjs";
 import { extractActivity, hasActivity } from "./activity.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
@@ -116,6 +117,64 @@ let lastRootAssistantMessageId = null;
 let autopilotStopped = false;
 let runDispatchPending = false;
 const dispatchingAttempts = new Set();
+const pendingDecisionTimeouts = new Map();
+const completedDecisionRequestIds = new Set();
+
+function cancelDecisionTimeout(requestId) {
+    const pending = pendingDecisionTimeouts.get(requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingDecisionTimeouts.delete(requestId);
+}
+
+function clearDecisionTimeouts() {
+    for (const requestId of pendingDecisionTimeouts.keys()) cancelDecisionTimeout(requestId);
+}
+
+function decisionTimeoutSnapshot() {
+    return Array.from(pendingDecisionTimeouts.values(), ({ question, expiresAt }) => ({
+        question,
+        expiresAt: new Date(expiresAt).toISOString(),
+    }));
+}
+
+async function expireDecisionTimeout(requestId) {
+    const pending = pendingDecisionTimeouts.get(requestId);
+    if (!pending) return;
+    try {
+        const settings = await loadSettings();
+        if (!settings.autoAnswerRecommendedChoices) return;
+
+        if (await submitRecommendedDecision(session.rpc.ui, requestId)) {
+            session.log("Session Factory automatically submitted the explicitly recommended form choices after the configured decision timeout.");
+        }
+    } catch (err) {
+        session?.log(`session-factory: could not submit an expired recommended decision: ${err.message}`, { level: "warning" });
+    } finally {
+        cancelDecisionTimeout(requestId);
+    }
+}
+
+async function scheduleDecisionTimeout(event) {
+    if (event.agentId || !session.capabilities.ui?.elicitation) return;
+    const { requestId, elicitationSource, mode, requestedSchema, message } = event.data ?? {};
+    if (!requestId || completedDecisionRequestIds.has(requestId) || elicitationSource || (mode && mode !== "form")) return;
+    const settings = await loadSettings();
+    if (
+        completedDecisionRequestIds.has(requestId)
+        || !settings.autoAnswerRecommendedChoices
+        || !recommendedFormValues(requestedSchema)
+    ) return;
+
+    cancelDecisionTimeout(requestId);
+    const expiresAt = Date.now() + settings.decisionTimeoutSeconds * 1000;
+    const timer = setTimeout(() => expireDecisionTimeout(requestId), Math.max(0, expiresAt - Date.now()));
+    pendingDecisionTimeouts.set(requestId, {
+        timer,
+        question: typeof message === "string" ? message : "Recommended choices",
+        expiresAt,
+    });
+}
 
 // Serialize all read-modify-write cycles so hooks, events and tools never race.
 let queue = Promise.resolve();
@@ -784,7 +843,13 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 const state = ws ? await loadState(missionFilePath(ws)) : null;
                 // Child summaries come from other sessions, so like /dashboard they need the token.
                 const nested = ws && state?.mission && authorized ? await nestedSummary(ws, state, live?.sessionId) : {};
-                sendJson(200, { ...summarize(state), ...nested, settings: await loadSettings() });
+                const settings = await loadSettings();
+                sendJson(200, {
+                    ...summarize(state),
+                    ...nested,
+                    decisionTimeouts: settings.autoAnswerRecommendedChoices ? decisionTimeoutSnapshot() : [],
+                    settings,
+                });
                 return;
             }
             if (url.pathname === "/settings") {
@@ -805,6 +870,20 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     }
                     patch.autoMissionFlow = body.autoMissionFlow;
                 }
+                if ("autoAnswerRecommendedChoices" in body) {
+                    if (typeof body.autoAnswerRecommendedChoices !== "boolean") {
+                        sendJson(400, { error: "autoAnswerRecommendedChoices must be a boolean" });
+                        return;
+                    }
+                    patch.autoAnswerRecommendedChoices = body.autoAnswerRecommendedChoices;
+                }
+                if ("decisionTimeoutSeconds" in body) {
+                    if (!isValidDecisionTimeoutSeconds(body.decisionTimeoutSeconds)) {
+                        sendJson(400, { error: "decisionTimeoutSeconds must be an integer from 1 to 86400" });
+                        return;
+                    }
+                    patch.decisionTimeoutSeconds = body.decisionTimeoutSeconds;
+                }
                 if ("defaultView" in body) {
                     if (!VIEWS.includes(body.defaultView)) {
                         sendJson(400, { error: `defaultView must be one of ${VIEWS.join(", ")}` });
@@ -824,6 +903,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     return;
                 }
                 const next = await saveSettings(patch);
+                if (!next.autoAnswerRecommendedChoices) clearDecisionTimeouts();
                 if (patch.autoMissionFlow && live) {
                     ensureDraft(live).catch((err) =>
                         live.log(`session-factory: could not create the mission draft: ${err.message}`, { level: "warning" }),
@@ -951,6 +1031,21 @@ session.on("session.idle", (event) => {
                 .then(() => handleConfiguredTurnEnd(session, result.outcome));
         })
         .catch((err) => session?.log(`session-factory: failed to advance configured run: ${err.message}`, { level: "warning" }));
+});
+session.on("elicitation.requested", (event) => {
+    scheduleDecisionTimeout(event).catch((err) =>
+        session?.log(`session-factory: could not schedule the decision timeout: ${err.message}`, { level: "warning" }),
+    );
+});
+session.on("elicitation.completed", (event) => {
+    if (event.agentId) return;
+    const requestId = event.data?.requestId;
+    if (!requestId) return;
+    completedDecisionRequestIds.add(requestId);
+    if (completedDecisionRequestIds.size > 500) {
+        completedDecisionRequestIds.delete(completedDecisionRequestIds.values().next().value);
+    }
+    cancelDecisionTimeout(requestId);
 });
 
 // Per-step details: files, commands, commits and links from tool calls, and

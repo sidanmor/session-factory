@@ -260,33 +260,50 @@ test("automatic mode reminders ask for a plan or for in-turn updates", () => {
     assert.doesNotMatch(contextReminder(plan()), /Automatic mode/);
 });
 
-test("settings default to automatic mission flow, List view and Current Mission, and persist changes", async () => {
+test("settings default to automatic mission flow and recommended decisions, and persist changes", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sf-settings-"));
     try {
         const file = settingsFilePath(dir);
         assert.ok(file.startsWith(join(dir, "extensions", "session-factory", "artifacts")));
-        assert.deepEqual(DEFAULT_SETTINGS, { autoMissionFlow: true, defaultView: "list", defaultScope: "mission" });
-        assert.deepEqual(await loadSettings(file), { autoMissionFlow: true, defaultView: "list", defaultScope: "mission" });
-        assert.deepEqual(await saveSettings({ autoMissionFlow: false }, file), { autoMissionFlow: false, defaultView: "list", defaultScope: "mission" });
-        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false, defaultView: "list", defaultScope: "mission" });
-        assert.deepEqual(await saveSettings({ autoMissionFlow: "yes" }, file), { autoMissionFlow: false, defaultView: "list", defaultScope: "mission" });
-        assert.deepEqual(await saveSettings({ defaultView: "graph" }, file), { autoMissionFlow: false, defaultView: "graph", defaultScope: "mission" });
-        assert.deepEqual(await saveSettings({ defaultView: "tree" }, file), { autoMissionFlow: false, defaultView: "graph", defaultScope: "mission" });
-        assert.deepEqual(await saveSettings({ defaultScope: "session" }, file), { autoMissionFlow: false, defaultView: "graph", defaultScope: "session" });
-        assert.deepEqual(await saveSettings({ defaultScope: "invalid" }, file), { autoMissionFlow: false, defaultView: "graph", defaultScope: "session" });
+        const defaults = {
+            autoMissionFlow: true,
+            autoAnswerRecommendedChoices: true,
+            decisionTimeoutSeconds: 60,
+            defaultView: "list",
+            defaultScope: "mission",
+        };
+        assert.deepEqual(DEFAULT_SETTINGS, defaults);
+        assert.deepEqual(await loadSettings(file), defaults);
+        assert.deepEqual(await saveSettings({ autoMissionFlow: false }, file), { ...defaults, autoMissionFlow: false });
+        assert.deepEqual(await loadSettings(file), { ...defaults, autoMissionFlow: false });
+        assert.deepEqual(await saveSettings({ autoMissionFlow: "yes" }, file), { ...defaults, autoMissionFlow: false });
+        assert.deepEqual(await saveSettings({ defaultView: "graph" }, file), { ...defaults, autoMissionFlow: false, defaultView: "graph" });
+        assert.deepEqual(await saveSettings({ defaultView: "tree" }, file), { ...defaults, autoMissionFlow: false, defaultView: "graph" });
+        assert.deepEqual(await saveSettings({ defaultScope: "session" }, file), { ...defaults, autoMissionFlow: false, defaultView: "graph", defaultScope: "session" });
+        assert.deepEqual(await saveSettings({ defaultScope: "invalid" }, file), { ...defaults, autoMissionFlow: false, defaultView: "graph", defaultScope: "session" });
         assert.deepEqual(normalizeSettings({ autoMissionFlow: false, view: "graph" }), {
             autoMissionFlow: false,
+            autoAnswerRecommendedChoices: true,
+            decisionTimeoutSeconds: 60,
             defaultView: "graph",
             defaultScope: "mission",
         });
         assert.deepEqual(normalizeSettings({ defaultView: "list", view: "graph" }), {
             autoMissionFlow: true,
+            autoAnswerRecommendedChoices: true,
+            decisionTimeoutSeconds: 60,
             defaultView: "list",
             defaultScope: "mission",
         });
         await mkdir(join(dir, "extensions", "session-factory", "artifacts"), { recursive: true });
         await writeFile(file, JSON.stringify({ autoMissionFlow: false, view: "graph" }));
-        assert.deepEqual(await loadSettings(file), { autoMissionFlow: false, defaultView: "graph", defaultScope: "mission" });
+        assert.deepEqual(await loadSettings(file), {
+            autoMissionFlow: false,
+            autoAnswerRecommendedChoices: true,
+            decisionTimeoutSeconds: 60,
+            defaultView: "graph",
+            defaultScope: "mission",
+        });
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
@@ -334,6 +351,10 @@ test("All Sessions is a standalone toolbar button between Timeline and Templates
 test("configuration and live-run controls are present and the canvas script parses", async () => {
     const { renderPage } = await import("../canvas-page.mjs");
     const html = renderPage("test-token");
+    assert.match(html, /id="auto-answer"/);
+    assert.match(html, /id="decision-timeout" min="1" max="86400"/);
+    assert.match(html, /id="decision-timeouts" role="status"/);
+    assert.match(html, /Auto-answer recommended choices/);
     assert.match(html, /id="configurations-btn"/);
     assert.match(html, /<button[^>]*data-scope="factory"[^>]*>Session Factory<\/button>/);
     assert.match(html, /<option value="factory">Session Factory<\/option>/);
