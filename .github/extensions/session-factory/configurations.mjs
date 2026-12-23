@@ -1,9 +1,11 @@
 // Reusable stage configurations. Repository configurations live in the repository's
 // .github/session-factory.json so they can be committed and shared; personal ones stay
-// beside the user's settings. A built-in "Default flow" is always available.
+// beside the user's settings. A built-in "Default flow" is always available. Each user's
+// own custom stages live in .github/session-factory/<username>/stages.json.
 
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
 import { buildCatalogStages, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
@@ -11,6 +13,8 @@ import { buildCatalogStages, mergeCatalog, normalizeCustomStage, STAGE_CATALOG }
 const MAX_CONFIGURATIONS = 50;
 const MAX_STAGES = 30;
 export const REPO_CONFIG_PATH = ".github/session-factory.json";
+export const USER_STAGES_DIR = ".github/session-factory";
+const USER_STAGES_FILE = "stages.json";
 export const BUILTIN_DEFAULT_ID = "builtin-default";
 
 export function configurationsFilePath(settingsFile = settingsFilePath()) {
@@ -167,12 +171,107 @@ async function saveRepoConfig(repoRoot, config) {
     await writeJson(repoConfigFilePath(repoRoot), { version, defaultConfigurationId, customStages, configurations });
 }
 
-function repoCatalog(repoConfig) {
+// ---- Per-user custom stages ----
+
+/** A folder-safe username: GitHub logins are letters, digits and single hyphens. */
+export function sanitizeUsername(value) {
+    const name = String(value ?? "").trim().toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "").slice(0, 39);
+    return name || null;
+}
+
+/** Prefer the GitHub login; fall back to the part of the git email before "@". */
+export function usernameFrom({ ghLogin = "", gitEmail = "" } = {}) {
+    return sanitizeUsername(ghLogin) ?? sanitizeUsername(String(gitEmail ?? "").split("@")[0]);
+}
+
+function commandOutput(command, args, cwd) {
+    return new Promise((done) => {
+        execFile(command, args, { cwd: cwd ?? undefined, timeout: 8000, windowsHide: true }, (err, stdout) => {
+            done(err ? "" : String(stdout ?? "").trim());
+        });
+    });
+}
+
+const usernameCache = new Map();
+
+/** The current user's GitHub login (via gh), else their git email prefix; null when neither is available. */
+export async function resolveUsername(repoRoot) {
+    const key = repoRoot ?? "";
+    if (usernameCache.has(key)) return usernameCache.get(key);
+    const ghLogin = await commandOutput("gh", ["api", "user", "--jq", ".login"], repoRoot);
+    const name = usernameFrom({
+        ghLogin,
+        gitEmail: ghLogin ? "" : await commandOutput("git", ["config", "user.email"], repoRoot),
+    });
+    if (name) usernameCache.set(key, name);
+    return name;
+}
+
+export function userStagesRelativePath(username) {
+    return `${USER_STAGES_DIR}/${username}/${USER_STAGES_FILE}`;
+}
+
+export function userStagesFilePath(repoRoot, username) {
+    return join(repoRoot, ...userStagesRelativePath(username).split("/"));
+}
+
+/** Every user's stages, keyed by owner (the folder name). */
+export async function loadUserStages(repoRoot) {
+    const dir = join(repoRoot, ...USER_STAGES_DIR.split("/"));
+    let entries;
     try {
-        return mergeCatalog(repoConfig?.customStages ?? []);
+        entries = await readdir(dir, { withFileTypes: true });
     } catch (err) {
-        throw userError(`${REPO_CONFIG_PATH}: ${err.message}`);
+        if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return new Map();
+        throw err;
     }
+    const owners = entries
+        .filter((entry) => entry.isDirectory() && sanitizeUsername(entry.name) === entry.name)
+        .map((entry) => entry.name)
+        .sort();
+    const result = new Map();
+    for (const owner of owners) {
+        let parsed;
+        try {
+            parsed = JSON.parse(await readFile(userStagesFilePath(repoRoot, owner), "utf-8"));
+        } catch (err) {
+            if (err?.code === "ENOENT") continue;
+            if (err instanceof SyntaxError) throw userError(`${userStagesRelativePath(owner)} is not valid JSON: ${err.message}`);
+            throw err;
+        }
+        result.set(owner, Array.isArray(parsed?.stages) ? parsed.stages : []);
+    }
+    return result;
+}
+
+async function saveUserStages(repoRoot, owner, stages) {
+    await writeJson(userStagesFilePath(repoRoot, owner), { version: 1, stages });
+}
+
+function allCustomStages(repoConfig, userStages) {
+    const shared = new Set(repoConfig.customStages.map((stage) => stage.id));
+    return [
+        ...repoConfig.customStages,
+        // A stage in both files is a half-finished migration; the shared copy wins until it completes.
+        ...[...userStages].flatMap(([owner, stages]) => stages
+            .filter((stage) => !shared.has(stage.id))
+            .map((stage) => ({ ...stage, owner }))),
+    ];
+}
+
+function repoCatalog(repoConfig, userStages = new Map()) {
+    try {
+        return mergeCatalog(allCustomStages(repoConfig, userStages));
+    } catch (err) {
+        throw userError(`Custom stages: ${err.message}`);
+    }
+}
+
+async function loadRepoState(repoRoot) {
+    const repoConfig = await loadRepoConfig(repoRoot);
+    const userStages = await loadUserStages(repoRoot);
+    return { repoConfig, userStages, catalog: repoCatalog(repoConfig, userStages) };
 }
 
 /** A repository entry stores only stage IDs; stages resolve from the repository catalog. */
@@ -199,7 +298,7 @@ function stagesInUse(repoConfig, stageId) {
 
 // ---- Combined view used by the canvas ----
 
-export async function listConfigurationSources({ repoRoot = null, personalFile = configurationsFilePath() } = {}) {
+export async function listConfigurationSources({ repoRoot = null, personalFile = configurationsFilePath(), username = null } = {}) {
     const builtIn = builtInDefaultConfiguration();
     const personal = (await loadConfigurations(personalFile)).map((config) => ({ ...config, scope: "personal" }));
     if (!repoRoot) {
@@ -210,8 +309,7 @@ export async function listConfigurationSources({ repoRoot = null, personalFile =
             stageCatalog: mergeCatalog(),
         };
     }
-    const repoConfig = await loadRepoConfig(repoRoot);
-    const catalog = repoCatalog(repoConfig);
+    const { repoConfig, catalog } = await loadRepoState(repoRoot);
     const repoConfigurations = repoConfig.configurations.map((config) => resolveRepoConfiguration(config, catalog));
     const repoDefault = repoConfigurations.find((config) => config.id === repoConfig.defaultConfigurationId && !config.error);
     return {
@@ -219,7 +317,10 @@ export async function listConfigurationSources({ repoRoot = null, personalFile =
             root: repoRoot,
             file: REPO_CONFIG_PATH,
             exists: repoConfig.exists,
-            customStages: catalog.filter((stage) => stage.custom),
+            username,
+            userStagesFile: username ? userStagesRelativePath(username) : null,
+            // Teammates' stages stay in stageCatalog so shared configurations resolve, but are not listed here.
+            customStages: catalog.filter((stage) => stage.custom && (!stage.owner || stage.owner === username)),
         },
         configurations: [builtIn, ...repoConfigurations, ...personal],
         defaultConfigurationId: repoDefault?.id ?? BUILTIN_DEFAULT_ID,
@@ -247,8 +348,7 @@ export async function saveConfiguration(input, { scope = "personal", repoRoot = 
     if (input?.id === BUILTIN_DEFAULT_ID) throw userError("The built-in Default flow cannot be edited. Save a copy instead.");
     if (scope === "repository") {
         requireRepo(repoRoot);
-        const repoConfig = await loadRepoConfig(repoRoot);
-        const catalog = repoCatalog(repoConfig);
+        const { repoConfig, catalog } = await loadRepoState(repoRoot);
         const existing = input?.id ? repoConfig.configurations.find((config) => config.id === input.id) : null;
         if (input?.id && !existing) throw userError("Unknown repository configuration.");
         if (!Array.isArray(input?.stageIds)) throw userError("Repository configurations are built from selected stages.");
@@ -273,7 +373,7 @@ export async function saveConfiguration(input, { scope = "personal", repoRoot = 
     const configurations = await loadConfigurations(personalFile);
     const existing = input?.id ? configurations.find((config) => config.id === input.id) : null;
     if (input?.id && !existing) throw userError("Unknown configuration.");
-    const catalog = repoRoot ? repoCatalog(await loadRepoConfig(repoRoot)) : STAGE_CATALOG;
+    const catalog = repoRoot ? (await loadRepoState(repoRoot)).catalog : STAGE_CATALOG;
     const config = normalizeConfiguration(input, existing, catalog);
     const next = configurations.filter((item) => item.id !== config.id);
     next.push(config);
@@ -304,13 +404,13 @@ export async function deleteConfiguration(id, { scope = "personal", repoRoot = n
 /** Make a repository configuration (or the built-in flow) the repository's default. */
 export async function setDefaultConfiguration(id, { repoRoot = null } = {}) {
     requireRepo(repoRoot);
-    const repoConfig = await loadRepoConfig(repoRoot);
+    const { repoConfig, catalog } = await loadRepoState(repoRoot);
     if (id === BUILTIN_DEFAULT_ID) {
         repoConfig.defaultConfigurationId = null;
     } else {
         const target = repoConfig.configurations.find((config) => config.id === id);
         if (!target) throw userError("Only repository configurations can be the repository default.");
-        const resolved = resolveRepoConfiguration(target, repoCatalog(repoConfig));
+        const resolved = resolveRepoConfiguration(target, catalog);
         if (resolved.error) throw userError(`${resolved.name} cannot be the default: ${resolved.error}`);
         repoConfig.defaultConfigurationId = id;
     }
@@ -318,41 +418,101 @@ export async function setDefaultConfiguration(id, { repoRoot = null } = {}) {
     return repoConfig.defaultConfigurationId ?? BUILTIN_DEFAULT_ID;
 }
 
-export async function saveCustomStage(input, { repoRoot = null } = {}) {
+function missingUsername() {
+    return userError("Could not determine your username for .github/session-factory/<username>/. Sign in with `gh auth login`, or set `git config user.email`.");
+}
+
+/**
+ * Add or edit a custom stage. New stages go to the current user's
+ * .github/session-factory/<username>/stages.json unless `scope` is "repository"
+ * (the shared .github/session-factory.json). Edits stay where the stage lives;
+ * other users' stages are read-only.
+ */
+export async function saveCustomStage(input, { repoRoot = null, username = null, scope = "user" } = {}) {
     requireRepo(repoRoot);
-    const repoConfig = await loadRepoConfig(repoRoot);
-    const existingIndex = input?.id ? repoConfig.customStages.findIndex((stage) => stage.id === input.id) : -1;
-    if (input?.id && existingIndex < 0) throw userError("Unknown custom stage.");
+    const { repoConfig, userStages } = await loadRepoState(repoRoot);
+    const id = input?.id ? String(input.id) : "";
+    const shared = [...repoConfig.customStages];
+    const mine = username ? [...(userStages.get(username) ?? [])] : [];
+    const sharedIndex = id ? shared.findIndex((stage) => stage.id === id) : -1;
+    const mineIndex = id ? mine.findIndex((stage) => stage.id === id) : -1;
+    if (id && sharedIndex < 0 && mineIndex < 0) {
+        const owned = allCustomStages(repoConfig, userStages).some((stage) => stage.id === id);
+        throw userError(owned ? "You can only edit your own stages or shared repository stages." : "Unknown custom stage.");
+    }
+    const target = id ? (mineIndex >= 0 ? "user" : "repository") : (scope === "repository" ? "repository" : "user");
+    if (target === "user" && !username) throw missingUsername();
     let stage;
     try {
-        const taken = new Set(repoConfig.customStages.map((item) => item.id));
-        if (existingIndex >= 0) taken.delete(input.id);
-        stage = normalizeCustomStage(input, taken);
+        const taken = new Set(allCustomStages(repoConfig, userStages).map((item) => item.id));
+        if (id) taken.delete(id);
+        stage = normalizeCustomStage(input, taken, { idPrefix: target === "user" ? `custom-${username}` : "custom" });
     } catch (err) {
         throw userError(err.message);
     }
-    const next = [...repoConfig.customStages];
-    if (existingIndex >= 0) next[existingIndex] = stage;
-    else next.push(stage);
-    const candidate = { ...repoConfig, customStages: next };
-    const catalog = repoCatalog(candidate);
+    const list = target === "user" ? mine : shared;
+    const index = target === "user" ? mineIndex : sharedIndex;
+    if (index >= 0) list[index] = stage;
+    else list.push(stage);
+    const candidate = target === "repository" ? { ...repoConfig, customStages: list } : repoConfig;
+    const candidateUsers = target === "user" ? new Map(userStages).set(username, list) : userStages;
+    const catalog = repoCatalog(candidate, candidateUsers);
     const broken = candidate.configurations
         .map((config) => resolveRepoConfiguration(config, catalog))
         .find((config) => config.error);
     if (broken) throw userError(`This change would break ${broken.name}: ${broken.error}`);
-    await saveRepoConfig(repoRoot, candidate);
+    if (target === "user") await saveUserStages(repoRoot, username, list);
+    else await saveRepoConfig(repoRoot, candidate);
     return catalog.find((item) => item.id === stage.id);
 }
 
-export async function deleteCustomStage(id, { repoRoot = null } = {}) {
+/**
+ * Move every shared stage from .github/session-factory.json into the current user's stages.json.
+ * IDs are kept, so configurations, other stages, and pinned runs that refer to them keep resolving.
+ * Returns the moved stages; the shared configurations and default stay in the shared file.
+ */
+export async function migrateSharedStages({ repoRoot = null, username = null } = {}) {
     requireRepo(repoRoot);
-    const repoConfig = await loadRepoConfig(repoRoot);
-    if (!repoConfig.customStages.some((stage) => stage.id === id)) return false;
+    if (!username) throw missingUsername();
+    const { repoConfig, userStages } = await loadRepoState(repoRoot);
+    const moved = repoConfig.customStages;
+    if (!moved.length) return [];
+    const movedIds = new Set(moved.map((stage) => stage.id));
+    const mine = [...(userStages.get(username) ?? []).filter((stage) => !movedIds.has(stage.id)), ...moved];
+    const candidate = { ...repoConfig, customStages: [] };
+    const catalog = repoCatalog(candidate, new Map(userStages).set(username, mine));
+    const broken = candidate.configurations
+        .map((config) => resolveRepoConfiguration(config, catalog))
+        .find((config) => config.error);
+    if (broken) throw userError(`Moving the shared stages would break ${broken.name}: ${broken.error}`);
+    // Write the user file first so an interrupted migration duplicates rather than loses stages.
+    await saveUserStages(repoRoot, username, mine);
+    await saveRepoConfig(repoRoot, candidate);
+    return moved.map((stage) => catalog.find((item) => item.id === stage.id));
+}
+
+export async function deleteCustomStage(id, { repoRoot = null, username = null } = {}) {
+    requireRepo(repoRoot);
+    const { repoConfig, userStages } = await loadRepoState(repoRoot);
+    const mine = username ? userStages.get(username) ?? [] : [];
+    const inShared = repoConfig.customStages.some((stage) => stage.id === id);
+    const inMine = mine.some((stage) => stage.id === id);
+    if (!inShared && !inMine) {
+        if (allCustomStages(repoConfig, userStages).some((stage) => stage.id === id)) {
+            throw userError("You can only delete your own stages or shared repository stages.");
+        }
+        return false;
+    }
     const users = stagesInUse(repoConfig, id);
     if (users.length) throw userError(`Remove this stage from ${users.map((config) => config.name).join(", ")} first.`);
-    const dependents = repoConfig.customStages.filter((stage) => stage.id !== id && (stage.after === id || stage.retryTargetId === id));
-    if (dependents.length) throw userError(`${dependents.map((stage) => stage.title).join(", ")} is placed after or retries this stage.`);
-    repoConfig.customStages = repoConfig.customStages.filter((stage) => stage.id !== id);
-    await saveRepoConfig(repoRoot, repoConfig);
+    const dependents = allCustomStages(repoConfig, userStages).filter((stage) => stage.id !== id
+        && (stage.after === id || stage.retryTargetId === id || (Array.isArray(stage.requires) && stage.requires.includes(id))));
+    if (dependents.length) throw userError(`${dependents.map((stage) => stage.title).join(", ")} is placed after, requires, or retries this stage.`);
+    if (inMine) {
+        await saveUserStages(repoRoot, username, mine.filter((stage) => stage.id !== id));
+    } else {
+        repoConfig.customStages = repoConfig.customStages.filter((stage) => stage.id !== id);
+        await saveRepoConfig(repoRoot, repoConfig);
+    }
     return true;
 }

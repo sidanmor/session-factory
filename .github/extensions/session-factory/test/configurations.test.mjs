@@ -11,12 +11,15 @@ import {
     findDefaultConfiguration,
     findRepoRoot,
     listConfigurationSources,
+    migrateSharedStages,
     listStageCatalog,
     loadConfigurations,
     repoConfigFilePath,
     saveConfiguration,
     saveCustomStage,
     setDefaultConfiguration,
+    userStagesFilePath,
+    usernameFrom,
 } from "../configurations.mjs";
 
 test("configurations persist validated stages and retain stable IDs across revisions", async () => {
@@ -140,9 +143,9 @@ test("without a repository file the built-in Default flow is the default", async
     }
 });
 
-test("repository configurations, custom stages and the default are saved in the repository file", async () => {
+test("repository configurations, shared custom stages and the default are saved in the repository file", async () => {
     const { root, personalFile } = await tempRepo();
-    const options = { repoRoot: root, personalFile };
+    const options = { repoRoot: root, personalFile, scope: "repository" };
     try {
         const devDeploy = await saveCustomStage({
             title: "Dev env deployment",
@@ -163,7 +166,7 @@ test("repository configurations, custom stages and the default are saved in the 
             name: "Repo flow",
             stageIds: ["feature-plan", "implementation", "plan-review", devValidate.id, devDeploy.id],
             makeDefault: true,
-        }, { ...options, scope: "repository" });
+        }, options);
         assert.deepEqual(saved.stageIds, ["feature-plan", "plan-review", "implementation", devDeploy.id, devValidate.id]);
 
         const file = JSON.parse(await readFile(repoConfigFilePath(root), "utf-8"));
@@ -187,7 +190,7 @@ test("repository configurations, custom stages and the default are saved in the 
         await assert.rejects(deleteCustomStage(devDeploy.id, options), /Remove this stage from Repo flow/);
         await assert.rejects(saveCustomStage({ ...devDeploy, after: "nowhere" }, options), /unknown stage/);
         assert.equal(await setDefaultConfiguration(BUILTIN_DEFAULT_ID, options), BUILTIN_DEFAULT_ID);
-        assert.equal(await deleteConfiguration(saved.id, { ...options, scope: "repository" }), true);
+        assert.equal(await deleteConfiguration(saved.id, options), true);
         assert.equal(await deleteCustomStage(devValidate.id, options), true);
         assert.equal(await deleteCustomStage(devDeploy.id, options), true);
     } finally {
@@ -209,6 +212,106 @@ test("a broken repository configuration is listed with its error and cannot star
         assert.match(broken.error, /Unknown session stage/);
         assert.equal(sources.defaultConfigurationId, BUILTIN_DEFAULT_ID);
         await assert.rejects(findConfiguration("config-broken", { repoRoot: root, personalFile }), /cannot start/);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+test("usernames prefer the GitHub login and fall back to the git email prefix", () => {
+    assert.equal(usernameFrom({ ghLogin: "SidanMor", gitEmail: "other@example.com" }), "sidanmor");
+    assert.equal(usernameFrom({ ghLogin: "", gitEmail: "Idan.Mor@example.com" }), "idan-mor");
+    assert.equal(usernameFrom({ ghLogin: "", gitEmail: "" }), null);
+});
+
+test("each user's stages are saved in their own folder and match the built-in stage capabilities", async () => {
+    const { root, personalFile } = await tempRepo();
+    const mine = { repoRoot: root, personalFile, username: "sidanmor" };
+    const alice = { repoRoot: root, personalFile, username: "alice" };
+    try {
+        const gate = await saveCustomStage({
+            title: "Security sign-off",
+            summary: "Wait for a security reviewer.",
+            instructions: "Ask the security reviewer to approve the change.",
+            completionCriterion: "The security reviewer approved the change.",
+            after: "automated-checks",
+            requires: ["automated-checks"],
+            manualApproval: true,
+        }, mine);
+        assert.equal(gate.id, "custom-sidanmor-security-sign-off");
+        assert.deepEqual(gate.requires, ["automated-checks"]);
+        assert.equal(gate.manualApproval, true);
+        assert.equal(gate.owner, "sidanmor");
+        const file = JSON.parse(await readFile(userStagesFilePath(root, "sidanmor"), "utf-8"));
+        assert.equal(file.version, 1);
+        assert.equal(file.stages[0].summary, "Wait for a security reviewer.");
+        assert.equal(file.stages[0].owner, undefined);
+        await assert.rejects(readFile(repoConfigFilePath(root), "utf-8"), { code: "ENOENT" });
+
+        const aliceStage = await saveCustomStage({
+            title: "Security sign-off", instructions: "Alice's check.", completionCriterion: "Alice approved.", after: "feature-plan",
+        }, alice);
+        assert.equal(aliceStage.id, "custom-alice-security-sign-off");
+        const shared = await saveConfiguration({ name: "Alice flow", stageIds: ["feature-plan", aliceStage.id] },
+            { ...alice, scope: "repository" });
+
+        const sources = await listConfigurationSources(mine);
+        assert.equal(sources.repository.userStagesFile, ".github/session-factory/sidanmor/stages.json");
+        assert.deepEqual(sources.repository.customStages.map((stage) => stage.id), [gate.id]);
+        assert.ok(sources.stageCatalog.some((stage) => stage.id === aliceStage.id && stage.owner === "alice"));
+        assert.equal(sources.configurations.find((config) => config.id === shared.id).error, undefined);
+
+        await assert.rejects(saveCustomStage({ ...aliceStage, title: "Mine now" }, mine), /only edit your own stages/);
+        await assert.rejects(deleteCustomStage(aliceStage.id, mine), /only delete your own stages/);
+        await assert.rejects(saveCustomStage({ ...gate, requires: ["prod-env-validation"] }, mine), /can only require earlier stages/);
+        assert.equal(await deleteCustomStage(gate.id, mine), true);
+        assert.deepEqual(JSON.parse(await readFile(userStagesFilePath(root, "sidanmor"), "utf-8")).stages, []);
+        await assert.rejects(saveCustomStage({ title: "No owner", instructions: "x", completionCriterion: "y" },
+            { repoRoot: root, personalFile }), /Could not determine your username/);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test("migrating moves shared stages to the user's file with the same IDs and keeps configurations working", async () => {
+    const { root, personalFile } = await tempRepo();
+    const shared = { repoRoot: root, personalFile, scope: "repository" };
+    const mine = { repoRoot: root, personalFile, username: "sidanmor" };
+    try {
+        const deploy = await saveCustomStage({
+            title: "Dev deploy", instructions: "Deploy to dev.", completionCriterion: "Dev is up.", after: "automated-checks",
+        }, shared);
+        const check = await saveCustomStage({
+            title: "Dev check", instructions: "Check dev.", completionCriterion: "Dev passes.",
+            after: deploy.id, requires: [deploy.id], retryTargetId: deploy.id,
+        }, shared);
+        const flow = await saveConfiguration({
+            name: "Dev flow", stageIds: ["feature-plan", "plan-review", "implementation", "implementation-review", "automated-checks", deploy.id, check.id],
+            makeDefault: true,
+        }, shared);
+        await assert.rejects(migrateSharedStages({ repoRoot: root }), /Could not determine your username/);
+
+        const moved = await migrateSharedStages(mine);
+        assert.deepEqual(moved.map((stage) => [stage.id, stage.owner]), [[deploy.id, "sidanmor"], [check.id, "sidanmor"]]);
+        const repoFile = JSON.parse(await readFile(repoConfigFilePath(root), "utf-8"));
+        assert.deepEqual(repoFile.customStages, []);
+        assert.equal(repoFile.defaultConfigurationId, flow.id);
+        const userFile = JSON.parse(await readFile(userStagesFilePath(root, "sidanmor"), "utf-8"));
+        assert.deepEqual(userFile.stages.map((stage) => stage.id), [deploy.id, check.id]);
+        assert.deepEqual(userFile.stages[1].requires, [deploy.id]);
+
+        const sources = await listConfigurationSources(mine);
+        const resolved = sources.configurations.find((config) => config.id === flow.id);
+        assert.equal(resolved.error, undefined);
+        assert.equal(sources.defaultConfigurationId, flow.id);
+        assert.ok(sources.repository.customStages.every((stage) => stage.owner === "sidanmor"));
+        assert.deepEqual(await migrateSharedStages(mine), []);
+
+        // A migration interrupted after writing the user file leaves both copies; loading still works and a rerun finishes it.
+        await writeFile(repoConfigFilePath(root), JSON.stringify({ ...repoFile, customStages: userFile.stages }), "utf-8");
+        assert.equal((await listConfigurationSources(mine)).configurations.find((config) => config.id === flow.id).error, undefined);
+        await migrateSharedStages(mine);
+        const rerun = JSON.parse(await readFile(userStagesFilePath(root, "sidanmor"), "utf-8"));
+        assert.deepEqual(rerun.stages.map((stage) => stage.id), [deploy.id, check.id]);
+        assert.deepEqual(JSON.parse(await readFile(repoConfigFilePath(root), "utf-8")).customStages, []);
     } finally {
         await rm(root, { recursive: true, force: true });
     }

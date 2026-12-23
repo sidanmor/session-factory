@@ -161,6 +161,8 @@ function normalizeRunStages(stages) {
             if (raw?.summary) custom.summary = oneLine(raw.summary, 200);
             if (raw?.retryTargetId) custom.retryTargetId = String(raw.retryTargetId);
             if (typeof raw?.userInput === "string" && raw.userInput.trim()) custom.userInput = raw.userInput.trim().slice(0, 500);
+            if (Array.isArray(raw?.requires) && raw.requires.length) custom.requires = raw.requires.map(String);
+            if (raw?.manualApproval === true) custom.manualApproval = true;
         }
         return {
             id,
@@ -179,14 +181,12 @@ function normalizeRunStages(stages) {
     });
     const positions = new Map(normalized.map((stage, index) => [stage.id, index]));
     for (const stage of normalized) {
-        if (stage.catalogId) {
-            for (const dependency of stage.requires) {
-                if (!positions.has(dependency)) {
-                    throw new MissionFlowError(`${stage.title} requires ${getCatalogStage(dependency)?.title ?? dependency}.`);
-                }
-                if (positions.get(dependency) >= positions.get(stage.id)) {
-                    throw new MissionFlowError("Selected stages must follow the catalog order and prerequisite order.");
-                }
+        for (const dependency of stage.requires ?? []) {
+            if (!positions.has(dependency)) {
+                throw new MissionFlowError(`${stage.title} requires ${getCatalogStage(dependency)?.title ?? dependency}.`);
+            }
+            if (positions.get(dependency) >= positions.get(stage.id)) {
+                throw new MissionFlowError("Selected stages must follow the catalog order and prerequisite order.");
             }
         }
         if (stage.retryTargetId && !positions.has(stage.retryTargetId)) {
@@ -282,6 +282,7 @@ export function stageUserInput(stage) {
 export function configuredStagePrompt(run, stage, { prefix = "[Session Factory run]", mission = "" } = {}) {
     const snapshot = stage.dispatchSnapshot ?? stage;
     const retryTarget = run.stages.find((item) => item.id === stage.retryTargetId);
+    const retry = run.retryHistory?.at(-1);
     const question = stageUserInput(stage);
     const lines = [
         `${prefix} ${run.configurationName}, flow revision ${run.revision}.`,
@@ -292,6 +293,10 @@ export function configuredStagePrompt(run, stage, { prefix = "[Session Factory r
         `Instructions: ${snapshot.instructions}`,
         `Completion criterion: ${snapshot.completionCriterion}`,
     ];
+    if (retry?.targetStageId === stage.id) {
+        const source = run.stages.find((item) => item.id === retry.fromStageId);
+        lines.push(`Failure evidence from ${source?.title ?? retry.fromStageId}: ${retry.evidence}`);
+    }
     if (!run.stages.some((item) => item.status === "done")) {
         const flow = run.stages.map((item, index) => {
             const target = run.stages.find((other) => other.id === item.retryTargetId);
@@ -466,18 +471,20 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
         }
         if (next.manualApproval) {
             state.run.status = "awaiting_approval";
+            const productionRetry = state.run.productionRetry;
             state.run.pendingApproval = {
-                kind: "initial",
-                sourceStageId: stage.id,
+                ...(productionRetry ?? { kind: "initial", sourceStageId: stage.id }),
                 targetStageId: next.id,
                 requestedAt: now,
             };
+            delete state.run.productionRetry;
         }
     } else {
         state.run.status = "completed";
         state.run.currentStageId = null;
         state.run.completedAt = now;
         state.run.pendingApproval = null;
+        delete state.run.productionRetry;
     }
     state.run.updatedAt = now;
     touchRun(state, `Stage completed: ${stage.title}`, now);
@@ -551,7 +558,7 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
     if (retryTarget.manualApproval) {
         state.run.status = "awaiting_approval";
         state.run.pendingApproval = {
-            kind: "production-retry",
+            kind: retryTarget.catalogId === "production-approval" ? "production-retry" : "retry",
             sourceStageId: stage.id,
             targetStageId: retryTarget.id,
             evidence: proof,
@@ -560,6 +567,9 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
     } else {
         state.run.status = "running";
         state.run.pendingApproval = null;
+        if (stage.catalogId === "prod-env-deployment" || stage.catalogId === "prod-env-validation") {
+            state.run.productionRetry = { kind: "production-retry", sourceStageId: stage.id, evidence: proof };
+        }
     }
     state.run.updatedAt = now;
     touchRun(state, `Retry from ${stage.title} to ${retryTarget.title}`, now);
@@ -619,13 +629,16 @@ export function approveConfiguredStage(prev, attemptId, now = new Date().toISOSt
 }
 
 export function recordConfiguredRollback(prev, evidence, now = new Date().toISOString()) {
-    if (prev?.run?.status !== "awaiting_approval" || prev.run.pendingApproval?.kind !== "production-retry") {
-        throw new MissionFlowError("Rollback can only be recorded after a failed production validation.");
+    const run = prev?.run;
+    const retryApproval = run?.status === "awaiting_approval" && run.pendingApproval?.kind === "production-retry";
+    const repairing = ["running", "paused"].includes(run?.status) && run.productionRetry;
+    if (!retryApproval && !repairing) {
+        throw new MissionFlowError("Rollback can only be recorded after a failed production deployment or validation.");
     }
     const proof = oneLine(evidence, 500);
     if (!proof) throw new MissionFlowError("Rollback evidence is required.");
     const state = clone(prev);
-    const approval = state.run.stages.find((item) => item.id === state.run.currentStageId);
+    const approval = retryApproval && state.run.stages.find((item) => item.id === state.run.currentStageId);
     if (approval) {
         approval.status = "skipped";
         approval.dispatchState = "completed";
@@ -642,6 +655,7 @@ export function recordConfiguredRollback(prev, evidence, now = new Date().toISOS
     state.run.status = "stopped";
     state.run.currentStageId = null;
     state.run.pendingApproval = null;
+    delete state.run.productionRetry;
     state.run.resolution = { outcome: "rolled_back", evidence: proof, completedAt: now };
     state.run.completedAt = now;
     state.run.updatedAt = now;
@@ -754,6 +768,7 @@ export function stopConfiguredRun(prev, now = new Date().toISOString()) {
     const state = clone(prev);
     state.run.status = "stopped";
     state.run.pendingApproval = null;
+    delete state.run.productionRetry;
     state.run.currentStageId = null;
     state.run.stoppedAt = now;
     state.run.updatedAt = now;
@@ -1095,12 +1110,13 @@ function runReminder(state) {
     const run = state?.run;
     if (!run || !["running", "paused", "awaiting_approval"].includes(run.status)) return [];
     const stage = run.stages.find((item) => item.id === run.currentStageId);
+    const approval = stage?.catalogId === "production-approval" ? "production approval" : `approval (${stage?.title ?? "gate"})`;
     return [
         `[Session Factory configured run] ${run.configurationName} — revision ${run.revision}.`,
         `Run status: ${run.status}${run.pauseReason ? ` (${run.pauseReason})` : ""}.`,
         stage ? `Current stage: ${stage.title}.` : "There is no active stage.",
         run.status === "awaiting_approval"
-            ? "A manual production approval is pending. Do not deploy or advance; wait for the user to approve, record a completed rollback, or stop the run in Session Flow."
+            ? `A manual ${approval} is pending. Do not deploy or advance; wait for the user to approve, record a completed rollback, or stop the run in Session Flow.`
             : "Session Factory owns the stage order. Do not advance stages yourself. Complete the current stage only with mission_flow_complete_configured_stage using the supplied stage ID, attempt ID, and verified evidence. Suggestions must use mission_flow_suggest_configured_run_edit and await user approval. The mission checklist is separate: keep using it for your own work inside the current stage.",
     ];
 }

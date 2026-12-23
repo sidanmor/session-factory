@@ -97,7 +97,7 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   validation: the run's stage graph, retry routes, and its controls. It is independent of
   **Current Mission**, which keeps showing the agent's own checklist; during a run the agent still
   plans and tracks its work for the current stage there. *Configurations* lets you select reusable stages with checkboxes and preview
-  their ordered flow graph. The catalog contains Feature plan, Plan review, Implementation,
+  their ordered flow graph. The catalog contains Feature plan, Plan review, Implementation and fix,
   Implementation review, Build & automated checks, Test env deployment, Test env validation,
   Production approval, Prod env deployment, and Prod env validation. Prerequisites must be selected;
   saved custom-stage configurations remain available in the legacy editor. Starting one pins its
@@ -108,12 +108,13 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   in chat. Stages that need your input ask for it in chat with `ask_user` instead of guessing:
   Feature plan asks what feature to build, and the test and production deployment stages ask which
   environment and deployment workflow to use. A failed stage with a retry route returns to its
-  configured earlier stage: Plan review → Feature plan; Implementation review and automated checks
-  → Implementation; Test env validation → Test env deployment; production deployment or validation
-  → Production approval. Production deployment is never dispatched before explicit user approval,
-  and every production retry needs approval again. *Record rollback* records evidence of a rollback
-  the user has already completed; it does not execute deployment or rollback commands. The agent can
-  propose a flow change, but it does not take effect until the user approves it in the canvas.
+  configured earlier stage: Plan review → Feature plan; Implementation review, Build & automated
+  checks, Test env validation, Prod env deployment, and Prod env validation → Implementation and
+  fix. The flow then reruns the stages after the fix, and every production deployment still needs
+  fresh, explicit user approval. After a production failure, *Record rollback* records evidence of a
+  rollback the user has already completed and stops the run; it does not execute deployment or
+  rollback commands. The agent can propose a flow change, but it does not take effect until the user
+  approves it in the canvas.
 - **Per-repository configurations and the default.** *Configurations* groups configurations as
   **Built-in**, **This repository** and **Personal**. Repository configurations are saved in the
   repository's `.github/session-factory.json`; commit it to share them. The repository is found
@@ -121,10 +122,28 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   `$COPILOT_HOME/extensions/session-factory/artifacts/configurations.json` and are available in
   every repository. The built-in **Default flow** (every catalog stage) is the default until you
   *Set as default* a repository configuration; *Start default configuration* in the Session
-  Factory view starts whichever is the default. *Custom stages* adds repository-only stages, such
-  as an extra dev or test environment, placed right after a chosen stage, with an optional retry
-  route to an earlier stage and an optional question the agent asks you first. They appear as
-  checkboxes in that repository's configurations. The file stores configurations as stage IDs:
+  Factory view starts whichever is the default. *Custom stages* adds stages with the same options
+  as the built-in ones, such as an extra dev or test environment or a sign-off gate:
+  - **Title**, optional **summary**, **instructions**, and **Done when** criterion.
+  - **Place after**: the stage this one comes right after.
+  - **Requires**: earlier stages that must also be selected.
+  - **On failure, return to**: an optional retry route to an earlier stage.
+  - **Approval gate**: the run waits for your explicit approval, like Production approval.
+  - **Question to ask you first**: optional.
+
+  By default a new stage is saved as **yours**, in
+  `.github/session-factory/<username>/stages.json` (`{ "version": 1, "stages": [...] }`). The
+  username is your GitHub login from `gh api user`, or the part of `git config user.email` before
+  `@` when `gh` isn't signed in. Your stage IDs are prefixed with it (`custom-<username>-…`) so
+  they never collide with teammates' stages. You can instead save a stage as **shared** in
+  `.github/session-factory.json`. Commit these files to keep the stages with the repository. You
+  see and edit only built-in, shared, and your own stages. Teammates' stages are hidden and
+  read-only, but still load, so a shared configuration that uses them keeps working. If the shared
+  file already has custom stages, *Custom stages* offers **Move shared stages to my stages**. It
+  moves every shared stage into your `stages.json` with the same IDs, so configurations, the
+  default, and stages that refer to them keep working. Shared configurations stay in
+  `.github/session-factory.json`. If a move is interrupted, running it again finishes it.
+  Configurations show stages as checkboxes. The shared file stores configurations as stage IDs:
 
   ```json
   {

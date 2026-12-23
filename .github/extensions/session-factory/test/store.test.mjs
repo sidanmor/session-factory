@@ -546,21 +546,24 @@ const config = {
 };
 
 function catalogRunAt(targetStageId) {
-    let attempt = 0;
-    let state = startConfiguredRun(null, {
+    const state = startConfiguredRun(null, {
         id: "catalog-config",
         name: "Release workflow",
         revision: 1,
         stages: buildCatalogStages(STAGE_CATALOG.map((stage) => stage.id)),
-    }, { mission: "Release feature", runId: "catalog-run", attemptId: `catalog-${++attempt}` });
+    }, { mission: "Release feature", runId: "catalog-run", attemptId: "catalog-start" });
+    return advanceCatalogRunTo(state, targetStageId);
+}
+
+function advanceCatalogRunTo(state, targetStageId) {
     while (state.run.currentStageId !== targetStageId) {
+        let stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
         if (state.run.status === "awaiting_approval") {
-            state = approveConfiguredStage(state, `catalog-${++attempt}`);
+            state = approveConfiguredStage(state, `approval-${stage.attemptHistory.length + 1}`);
             continue;
         }
-        let stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
         if (stage.dispatchState === "ready") {
-            state = prepareConfiguredStage(state, `catalog-${++attempt}`);
+            state = prepareConfiguredStage(state, `${stage.id}-${stage.attempt + 1}`);
             stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
         }
         if (stage.dispatchState === "sending") {
@@ -614,7 +617,11 @@ test("stage prompts show the flow at the start and ask the user for stage input"
     assert.match(prompt, /show the user the whole flow/);
     assert.match(prompt, /1\. Feature plan/);
     assert.match(prompt, /2\. Plan review \(on failure returns to Feature plan\)/);
+    assert.match(prompt, /3\. Implementation and fix/);
+    assert.match(prompt, /7\. Test env validation \(on failure returns to Implementation and fix\)/);
     assert.match(prompt, /8\. Production approval \(waits for user approval\)/);
+    assert.match(prompt, /9\. Prod env deployment \(on failure returns to Implementation and fix\)/);
+    assert.match(prompt, /10\. Prod env validation \(on failure returns to Implementation and fix\)/);
     assert.match(prompt, /ask_user tool before doing anything else: "What feature should I build\?/);
     assert.match(prompt, /Run mission: Release feature/);
 
@@ -649,30 +656,63 @@ test("repository custom stages keep their retry route and question in a pinned r
         /must retry an earlier stage/);
 });
 
-test("test validation failure routes back to test deployment and preserves attempt history", () => {
-    let state = catalogRunAt("test-env-validation");
-    state = prepareConfiguredStage(state, "test-validation-attempt");
-    state = confirmConfiguredDispatch(state, "test-validation-attempt");
-    state = failConfiguredStage(state, {
-        stageId: "test-env-validation",
-        attemptId: "test-validation-attempt",
-        evidence: "Smoke test returned an unexpected status.",
-    });
-    assert.equal(state.run.status, "running");
-    assert.equal(state.run.currentStageId, "test-env-deployment");
-    assert.equal(state.run.stages.find((stage) => stage.id === "test-env-deployment").dispatchState, "ready");
-    assert.equal(state.run.stages.find((stage) => stage.id === "test-env-deployment").attemptHistory[0].outcome, "completed");
-    assert.equal(state.run.stages.find((stage) => stage.id === "test-env-validation").attemptHistory[0].outcome, "failed");
-    assert.deepEqual(state.run.retryHistory[0], {
-        fromStageId: "test-env-validation",
-        targetStageId: "test-env-deployment",
-        attemptId: "test-validation-attempt",
-        evidence: "Smoke test returned an unexpected status.",
-        failedAt: state.run.retryHistory[0].failedAt,
-    });
+test("a custom approval gate with prerequisites waits for the user like Production approval", () => {
+    const gate = {
+        id: "custom-me-security-sign-off", title: "Security sign-off", summary: "Wait for security.",
+        instructions: "Ask security to approve.", completionCriterion: "Security approved.",
+        after: "feature-plan", requires: ["feature-plan"], manualApproval: true,
+    };
+    const catalog = mergeCatalog([gate]);
+    assert.throws(() => buildCatalogStages([gate.id], catalog), /requires Feature plan/);
+    assert.throws(() => mergeCatalog([{ ...gate, requires: ["plan-review"] }]), /can only require earlier stages/);
+    let state = startConfiguredRun(null, {
+        id: "gate", name: "Gate flow", revision: 1, stages: buildCatalogStages(["feature-plan", gate.id], catalog),
+    }, { mission: "Gate", runId: "run-gate", attemptId: "gate-1" });
+    assert.deepEqual(state.run.stages[1].requires, ["feature-plan"]);
+    assert.equal(state.run.stages[1].summary, "Wait for security.");
+    state = confirmConfiguredDispatch(state, "gate-1");
+    state = completeConfiguredStage(state, { stageId: "feature-plan", attemptId: "gate-1", evidence: "Plan written." });
+    assert.equal(state.run.status, "awaiting_approval");
+    assert.equal(state.run.currentStageId, gate.id);
+    assert.match(contextReminder(state), /manual approval \(Security sign-off\) is pending/);
+    state = approveConfiguredStage(state, "gate-2");
+    assert.equal(state.run.status, "completed");
 });
 
-test("production deployment waits for approval and failed production validation pauses for retry or rollback", () => {
+for (const [stageId, targetStageId] of [
+    ["plan-review", "feature-plan"],
+    ["implementation-review", "implementation"],
+    ["automated-checks", "implementation"],
+    ["test-env-validation", "implementation"],
+    ["prod-env-deployment", "implementation"],
+    ["prod-env-validation", "implementation"],
+]) {
+    test(`${stageId} failure returns to ${targetStageId} with evidence`, () => {
+        let state = prepareConfiguredStage(catalogRunAt(stageId), "failed-attempt");
+        const failedStage = state.run.stages.find((stage) => stage.id === stageId);
+        const evidence = "Observed a failure against the acceptance criteria.";
+        state = confirmConfiguredDispatch(state, failedStage.attemptId);
+        state = failConfiguredStage(state, { stageId, attemptId: failedStage.attemptId, evidence });
+        const target = state.run.stages.find((stage) => stage.id === targetStageId);
+        assert.equal(state.run.status, "running");
+        assert.equal(state.run.currentStageId, targetStageId);
+        assert.equal(target.dispatchState, "ready");
+        assert.equal(target.attemptHistory[0].outcome, "completed");
+        assert.equal(state.run.stages.find((stage) => stage.id === stageId).attemptHistory[0].outcome, "failed");
+        assert.deepEqual(state.run.retryHistory[0], {
+            fromStageId: stageId,
+            targetStageId,
+            attemptId: failedStage.attemptId,
+            evidence,
+            failedAt: state.run.retryHistory[0].failedAt,
+        });
+        state = prepareConfiguredStage(state, "retry-attempt");
+        const retry = state.run.stages.find((stage) => stage.id === targetStageId);
+        assert.ok(configuredStagePrompt(state.run, retry).includes(`Failure evidence from ${failedStage.title}: ${evidence}`));
+    });
+}
+
+test("production deployment waits for approval", () => {
     let state = catalogRunAt("production-approval");
     assert.equal(state.run.status, "awaiting_approval");
     assert.equal(state.run.stages.find((stage) => stage.id === "production-approval").dispatchState, "approval");
@@ -695,26 +735,62 @@ test("production deployment waits for approval and failed production validation 
     state = approveConfiguredStage(state, "production-deploy-attempt");
     assert.equal(state.run.currentStageId, "prod-env-deployment");
     assert.equal(state.run.stages.find((stage) => stage.id === "prod-env-deployment").dispatchState, "sending");
+});
 
-    state = catalogRunAt("prod-env-validation");
-    state = prepareConfiguredStage(state, "prod-validation-attempt");
-    state = confirmConfiguredDispatch(state, "prod-validation-attempt");
+test("production retry replays implementation and test stages before requiring fresh approval", () => {
+    let state = prepareConfiguredStage(catalogRunAt("prod-env-validation"), "prod-validation-attempt");
+    const evidence = "Production health check failed.";
     state = failConfiguredStage(state, {
         stageId: "prod-env-validation",
         attemptId: "prod-validation-attempt",
-        evidence: "Production health check failed.",
+        evidence,
     });
+    assert.equal(state.run.pendingApproval, null);
+    assert.throws(() => approveConfiguredStage(state, "premature-approval"), /no configured stage waiting for approval/);
+    const approval = () => state.run.stages.find((stage) => stage.id === "production-approval");
+    const deployment = () => state.run.stages.find((stage) => stage.id === "prod-env-deployment");
+    assert.equal(approval().status, "pending");
+    assert.equal(approval().evidence, null);
+    assert.equal(deployment().status, "pending");
+
+    state = advanceCatalogRunTo(state, "production-approval");
     assert.equal(state.run.status, "awaiting_approval");
-    assert.equal(state.run.currentStageId, "production-approval");
-    assert.equal(state.run.pendingApproval.kind, "production-retry");
-    assert.throws(() => recordConfiguredRollback(state, ""), /Rollback evidence is required/);
-    state = recordConfiguredRollback(state, "Rolled back to release 42 and verified health.");
-    assert.equal(state.run.status, "stopped");
-    assert.deepEqual(state.run.resolution, {
-        outcome: "rolled_back",
-        evidence: "Rolled back to release 42 and verified health.",
-        completedAt: state.run.resolution.completedAt,
+    assert.deepEqual(state.run.pendingApproval, {
+        kind: "production-retry",
+        sourceStageId: "prod-env-validation",
+        targetStageId: "production-approval",
+        evidence,
+        requestedAt: state.run.pendingApproval.requestedAt,
     });
+    assert.equal(state.run.stages.find((stage) => stage.id === "test-env-validation").attemptHistory.length, 2);
+    assert.equal(prepareConfiguredStage(state, "premature-deploy"), state);
+    state = approveConfiguredStage(state, "prod-redeploy-attempt");
+    assert.equal(approval().attemptHistory.length, 2);
+    assert.equal(state.run.currentStageId, "prod-env-deployment");
+    assert.equal(deployment().attemptId, "prod-redeploy-attempt");
+    assert.equal(deployment().dispatchState, "sending");
+});
+
+test("a completed rollback can still be recorded during repair or at the next approval", () => {
+    let state = catalogRunAt("prod-env-deployment");
+    assert.throws(() => recordConfiguredRollback(state, "Not a retry"), /only be recorded after a failed production/);
+    state = failConfiguredStage(state, {
+        stageId: "prod-env-deployment",
+        attemptId: state.run.stages.find((stage) => stage.id === "prod-env-deployment").attemptId,
+        evidence: "Production rollout failed.",
+    });
+    assert.throws(() => recordConfiguredRollback(state, ""), /Rollback evidence is required/);
+    const evidence = "Rolled back to release 42 and verified health.";
+    for (const runState of [state, advanceCatalogRunTo(state, "production-approval")]) {
+        const stopped = recordConfiguredRollback(runState, evidence);
+        assert.equal(stopped.run.status, "stopped");
+        assert.equal(stopped.run.currentStageId, null);
+        assert.deepEqual(stopped.run.resolution, {
+            outcome: "rolled_back",
+            evidence,
+            completedAt: stopped.run.resolution.completedAt,
+        });
+    }
 });
 
 test("live run edits preserve stable IDs and completed stage evidence", () => {

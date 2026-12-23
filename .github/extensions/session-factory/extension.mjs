@@ -82,6 +82,8 @@ import {
     findConfiguration,
     findRepoRoot,
     listConfigurationSources,
+    migrateSharedStages,
+    resolveUsername,
     saveConfiguration,
     saveCustomStage,
     setDefaultConfiguration,
@@ -290,7 +292,7 @@ const tools = [
                 ? next.run.stages.find((stage) => stage.id === next.run.currentStageId)
                 : null;
             return asToolResult(next, target?.manualApproval
-                ? "Stage failure recorded. The run is waiting for production approval."
+                ? `Stage failure recorded. The run is waiting for approval at ${target.title}.`
                 : target
                     ? `Stage failure recorded. Retry is routed to ${target.title}.`
                     : "Stage failure recorded. The run is paused for review.");
@@ -661,7 +663,8 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 return sendJson(400, { error: "Unsupported template action." });
             }
             if (url.pathname === "/configurations") {
-                const options = { repoRoot: await getRepoRoot() };
+                const repoRoot = await getRepoRoot();
+                const options = { repoRoot, username: repoRoot ? await resolveUsername(repoRoot) : null };
                 try {
                     if (req.method === "GET") return sendJson(200, await listConfigurationSources(options));
                     if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
@@ -676,7 +679,11 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     if (body.action === "set-default") {
                         return sendJson(200, { defaultConfigurationId: await setDefaultConfiguration(String(body.id ?? ""), options) });
                     }
-                    if (body.action === "save-stage") return sendJson(200, { stage: await saveCustomStage(body.stage, options) });
+                    if (body.action === "save-stage") {
+                        const stageScope = body.stageScope === "repository" ? "repository" : "user";
+                        return sendJson(200, { stage: await saveCustomStage(body.stage, { ...options, scope: stageScope }) });
+                    }
+                    if (body.action === "migrate-stages") return sendJson(200, { moved: await migrateSharedStages(options) });
                     if (body.action === "delete-stage") {
                         return sendJson(200, { deleted: await deleteCustomStage(String(body.id ?? ""), options) });
                     }

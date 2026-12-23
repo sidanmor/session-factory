@@ -89,6 +89,10 @@ export function renderPage(token) {
   .row input { margin-top: 3px; }
   .setting { display: grid; gap: 4px; margin-top: 12px; font-size: 12px; }
   .setting select { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
+  fieldset.setting { border: 0; padding: 0; min-width: 0; }
+  fieldset.setting legend { padding: 0; margin-bottom: 4px; }
+  fieldset.setting .catalog-picker { max-height: 22vh; }
+  .tpl > .tag { display: inline-block; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--warn); }
 
   /* Graph */
   .flow { display: flex; flex-direction: column; align-items: center; margin: 14px 0 18px; }
@@ -475,6 +479,10 @@ function runRevisionHistory(run) {
 function runPanel(run) {
   if (!run) return '';
   const active = run.stages.find((stage) => stage.id === run.currentStageId);
+  const retryApproval = run.status === 'awaiting_approval' && run.pendingApproval?.kind === 'production-retry';
+  const productionGate = (active?.catalogId || active?.id) === 'production-approval';
+  const canRecordRollback = retryApproval || (['running', 'paused'].includes(run.status) && run.productionRetry);
+  const rollbackControl = canRecordRollback ? '<button class="btn" data-run-action="rollback">Record rollback</button>' : '';
   const controls = run.status === 'running'
     ? '<button class="btn" data-run-edit>Edit flow</button>' +
       (active?.dispatchState === 'sent'
@@ -488,8 +496,8 @@ function runPanel(run) {
         '<button class="btn danger" data-run-action="stop">Stop</button>'
       : run.status === 'awaiting_approval'
         ? '<button class="btn primary" data-run-action="approve">' +
-          (run.pendingApproval?.kind === 'production-retry' ? 'Approve production retry' : 'Approve production deployment') + '</button>' +
-          (run.pendingApproval?.kind === 'production-retry' ? ' <button class="btn" data-run-action="rollback">Record rollback</button>' : '') +
+          (retryApproval ? 'Approve production retry' : productionGate ? 'Approve production deployment'
+            : run.pendingApproval?.kind === 'retry' ? 'Approve retry' : 'Approve and continue') + '</button>' +
           ' <button class="btn danger" data-run-action="stop">Stop</button>'
       : '';
   const suggestion = run.suggestion
@@ -503,13 +511,15 @@ function runPanel(run) {
     ' <span class="badge ' + esc(run.status) + '">' + esc(run.status.replace('_', ' ')) + '</span></h2>' +
     '<span class="muted">flow revision ' + run.revision + '</span></div>' +
     (run.pauseReason ? '<div class="blocker">' + esc(run.pauseReason) + '</div>' : '') +
-    (run.status === 'awaiting_approval' ? '<div class="approval-box"><strong>Production approval required.</strong> ' +
-      (run.pendingApproval?.kind === 'production-retry'
-        ? 'Validation failed. Approve a retry only after reviewing the failure, or record a completed rollback.'
-        : 'The selected flow is waiting for explicit approval before deploying to production.') + '</div>' : '') +
+    (run.status === 'awaiting_approval' ? '<div class="approval-box"><strong>' +
+      (productionGate ? 'Production approval required.' : esc(active?.title || 'Approval') + ' needs your approval.') + '</strong> ' +
+      (retryApproval
+        ? 'A production stage failed. Approve a retry only after reviewing the failure, or record a completed rollback.'
+        : productionGate ? 'The selected flow is waiting for explicit approval before deploying to production.'
+          : 'The flow is waiting for your explicit approval before it continues.') + '</div>' : '') +
     (run.resolution?.outcome === 'rolled_back' ? '<div class="notice"><strong>Rollback recorded.</strong> ' + esc(run.resolution.evidence) + '</div>' : '') +
     (run.restartRequested ? '<div class="notice">Restart queued; the current attempt will be discarded when its turn ends.</div>' : '') +
-    '<div class="run-controls">' + controls +
+    '<div class="run-controls">' + controls + rollbackControl +
     (['completed', 'stopped'].includes(run.status) ? '<button class="btn" data-run-save>Save as configuration</button>' : '') + '</div>' +
     (['running', 'paused'].includes(run.status) ? '<div class="muted">Stop prevents later stages from being dispatched; it does not cancel an agent turn already in progress.</div>' : '') +
     '</section>' + suggestion +
@@ -953,7 +963,9 @@ function openConfigurationEditor(configuration = null, stageCatalog = [], source
     scopeField + defaultField +
     '<div class="picker-head"><h3 style="margin:0">Stages</h3><span class="line"><button class="btn" type="button" id="stages-all">Select all</button>' +
     '<button class="btn" type="button" id="stages-none">Clear</button></span></div>' +
-    '<div class="catalog-picker" id="catalog-picker">' + stageCatalog.map((stage) => {
+    '<div class="catalog-picker" id="catalog-picker">' + stageCatalog
+      .filter((stage) => !stage.owner || stage.owner === repository?.username || selectedIds.has(stage.id))
+      .map((stage) => {
       const requirements = stage.requires.length
         ? '<small>Requires: ' + stage.requires.map((id) => esc(catalogById.get(id)?.title || id)).join(', ') + '</small>'
         : '';
@@ -963,7 +975,7 @@ function openConfigurationEditor(configuration = null, stageCatalog = [], source
         : '';
       return '<label class="catalog-option"><input type="checkbox" data-stage-check value="' + esc(stage.id) + '"' +
         (selectedIds.has(stage.id) ? ' checked' : '') + ' /><span><strong>' + esc(stage.title) + '</strong>' +
-        (stage.custom ? '<small class="tag">Repository stage</small>' : '') + '<small>' +
+        stageOwnerTag(stage, repository?.username) + '<small>' +
         esc(stage.summary || stage.instructions) + '</small>' + requirements + retry +
         (stage.manualApproval ? '<small>Manual gate — never dispatched automatically.</small>' : '') + '</span></label>';
     }).join('') + '</div>' +
@@ -1044,7 +1056,7 @@ function configurationCard(configuration, sources) {
     (configuration.error
       ? '<div class="msg err">Cannot start: ' + esc(configuration.error) + '</div>'
       : '<ul class="stage-chips" aria-label="' + configuration.stages.length + ' stages">' +
-        configuration.stages.map((stage) => '<li' + (stage.custom ? ' class="custom" title="Repository stage"' : '') + '>' + esc(stage.title) + '</li>').join('') + '</ul>' +
+        configuration.stages.map((stage) => '<li' + (stage.custom ? ' class="custom" title="Custom stage"' : '') + '>' + esc(stage.title) + '</li>').join('') + '</ul>' +
         '<details><summary class="detail">' + configuration.stages.length + ' stages · revision ' + configuration.revision + ' · preview flow graph</summary>' +
         configuredGraph(configuration.stages) + '</details>') +
     '</div>';
@@ -1122,29 +1134,66 @@ async function openConfigurations() {
     modalBody.innerHTML = '<p class="msg err">' + esc(err.message) + '</p>';
   }
 }
+function stageOwnerTag(stage, username) {
+  if (!stage.custom) return '';
+  if (!stage.owner) return '<small class="tag">Shared repository stage</small>';
+  return '<small class="tag">' + (stage.owner === username ? 'Your stage' : esc(stage.owner) + '’s stage') + '</small>';
+}
 function openCustomStages(sources, editingStage = null) {
-  const custom = sources.repository?.customStages || [];
-  const catalog = sources.stageCatalog || [];
+  const repository = sources.repository || {};
+  const username = repository.username || null;
+  const custom = repository.customStages || [];
+  // Teammates' stages are hidden: you can only build on built-in, shared, or your own stages.
+  const catalog = (sources.stageCatalog || []).filter((stage) => !stage.owner || stage.owner === username);
+  const titleOf = (id) => esc(catalog.find((item) => item.id === id)?.title || id);
+  const others = catalog.filter((stage) => stage.id !== editingStage?.id);
   const options = (selected, includeEmpty) => (includeEmpty ? '<option value="">' + includeEmpty + '</option>' : '') +
-    catalog.filter((stage) => stage.id !== editingStage?.id).map((stage) =>
+    others.map((stage) =>
       '<option value="' + esc(stage.id) + '"' + (stage.id === selected ? ' selected' : '') + '>' + esc(stage.title) + '</option>').join('');
+  const required = new Set(editingStage?.requires || []);
+  const sharedCount = custom.filter((stage) => !stage.owner).length;
+  const migrate = username && sharedCount && !editingStage
+    ? '<div class="notice"><strong>' + sharedCount + ' shared stage' + (sharedCount === 1 ? '' : 's') + ' in ' + esc(repository.file) + '.</strong> ' +
+      'Move ' + (sharedCount === 1 ? 'it' : 'them') + ' to your <code>' + esc(repository.userStagesFile) + '</code>. ' +
+      'IDs stay the same, so configurations that use ' + (sharedCount === 1 ? 'it' : 'them') + ' keep working.' +
+      '<div class="run-controls"><button class="btn primary" id="stage-migrate">Move shared stages to my stages</button></div></div>'
+    : '';
+  const where = editingStage
+    ? '<p class="muted">Saved in <code>' + esc(editingStage.owner ? repository.userStagesFile : repository.file) + '</code>.</p>'
+    : username
+      ? '<label class="setting">Save to<select id="stage-scope">' +
+        '<option value="user">My stages (' + esc(repository.userStagesFile) + ')</option>' +
+        '<option value="repository">Shared with the repository (' + esc(repository.file) + ')</option></select></label>'
+      : '<p class="msg err">Could not determine your username, so new stages are saved to the shared ' + esc(repository.file) +
+        '. Sign in with <code>gh auth login</code> or set <code>git config user.email</code> to save your own stages.</p>';
   openModal('Custom stages',
-    '<p class="muted">Repository-only stages, saved in <code>' + esc(sources.repository.file) + '</code>. They appear as checkboxes in every configuration of this repository, ' +
-    'placed right after the stage you choose. Use them for steps this repository needs, such as an extra dev or test environment.</p>' +
+    '<p class="muted">Add stages just like the built-in ones. Your stages are saved in <code>' +
+    esc(repository.userStagesFile || '.github/session-factory/<username>/stages.json') + '</code>; shared stages in <code>' + esc(repository.file) +
+    '</code>. Commit them to keep them with the repository. They appear as checkboxes in configurations, placed right after the stage you choose.</p>' + migrate +
     (custom.length ? custom.map((stage) =>
       '<div class="tpl"><div class="thead"><strong>' + esc(stage.title) + '</strong><span>' +
       '<button class="btn" data-stage-edit="' + esc(stage.id) + '">Edit</button> ' +
       '<button class="btn danger" data-stage-delete="' + esc(stage.id) + '">Delete</button></span></div>' +
-      '<div class="detail">After: ' + esc(catalog.find((item) => item.id === stage.after)?.title || 'the start') +
-      (stage.retryTargetId ? ' · ↶ On failure: return to ' + esc(catalog.find((item) => item.id === stage.retryTargetId)?.title || stage.retryTargetId) : '') +
+      stageOwnerTag(stage, username) +
+      (stage.summary ? '<div class="detail">' + esc(stage.summary) + '</div>' : '') +
+      '<div class="detail">After: ' + (stage.after ? titleOf(stage.after) : 'the start') +
+      (stage.requires?.length ? ' · requires: ' + stage.requires.map(titleOf).join(', ') : '') +
+      (stage.retryTargetId ? ' · ↶ On failure: return to ' + titleOf(stage.retryTargetId) : '') +
+      (stage.manualApproval ? ' · approval gate' : '') +
       (stage.userInput ? ' · asks you: ' + esc(stage.userInput) : '') + '</div></div>').join('')
       : '<div class="empty"><p class="muted" style="margin:0">No custom stages yet. Add one below.</p></div>') +
-    '<div class="form-card"><h3>' + (editingStage ? 'Edit ' + esc(editingStage.title) : 'Add a stage') + '</h3>' +
+    '<div class="form-card"><h3>' + (editingStage ? 'Edit ' + esc(editingStage.title) : 'Add a stage') + '</h3>' + where +
     '<label class="setting">Title<input class="txt" id="stage-title" maxlength="120" value="' + esc(editingStage?.title || '') + '" placeholder="Dev env deployment" /></label>' +
+    '<label class="setting">Summary (optional)<input class="txt" id="stage-summary" maxlength="200" value="' + esc(editingStage?.summary || '') + '" placeholder="Deploy the reviewed change to dev." /></label>' +
     '<label class="setting">Instructions for the agent<textarea class="txt" id="stage-instructions" rows="3" maxlength="4000" placeholder="Deploy the reviewed change to the dev environment.">' + esc(editingStage?.instructions || '') + '</textarea></label>' +
     '<label class="setting">Done when<textarea class="txt" id="stage-criterion" rows="2" maxlength="1000" placeholder="The dev deployment is healthy and its version is recorded.">' + esc(editingStage?.completionCriterion || '') + '</textarea></label>' +
     '<label class="setting">Place after<select id="stage-after">' + options(editingStage ? editingStage.after : 'automated-checks', 'At the start') + '</select></label>' +
+    '<fieldset class="setting"><legend>Requires (must also be selected, and come earlier)</legend><div class="catalog-picker" id="stage-requires">' +
+    others.map((stage) => '<label class="catalog-option"><input type="checkbox" data-stage-require value="' + esc(stage.id) + '"' +
+      (required.has(stage.id) ? ' checked' : '') + ' /><span>' + esc(stage.title) + '</span></label>').join('') + '</div></fieldset>' +
     '<label class="setting">On failure, return to<select id="stage-retry">' + options(editingStage?.retryTargetId, 'No retry route') + '</select></label>' +
+    '<label class="setting"><span><input type="checkbox" id="stage-approval"' + (editingStage?.manualApproval ? ' checked' : '') +
+    ' /> Approval gate: wait for your explicit approval before continuing (like Production approval)</span></label>' +
     '<label class="setting">Question to ask you first (optional)<input class="txt" id="stage-input" maxlength="500" value="' + esc(editingStage?.userInput || '') + '" placeholder="Which dev environment should I deploy to?" /></label>' +
     '<div class="run-controls"><button class="btn primary" id="stage-save">' + (editingStage ? 'Save stage' : 'Add stage') + '</button>' +
     (editingStage ? '<button class="btn" id="stage-cancel">Cancel edit</button>' : '') + '</div>' +
@@ -1165,16 +1214,26 @@ function openCustomStages(sources, editingStage = null) {
         await reload();
       } else if (event.target.id === 'stage-cancel') await reload();
       else if (event.target.id === 'stage-back') await openConfigurations();
+      else if (event.target.id === 'stage-migrate') {
+        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'migrate-stages' }) });
+        await reload();
+      }
       else if (event.target.id === 'stage-save') {
-        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save-stage', stage: {
-          id: editingStage?.id,
-          title: document.getElementById('stage-title').value,
-          instructions: document.getElementById('stage-instructions').value,
-          completionCriterion: document.getElementById('stage-criterion').value,
-          after: document.getElementById('stage-after').value || null,
-          retryTargetId: document.getElementById('stage-retry').value || null,
-          userInput: document.getElementById('stage-input').value,
-        } }) });
+        const scopeSelect = document.getElementById('stage-scope');
+        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save-stage',
+          stageScope: scopeSelect ? scopeSelect.value : (username ? 'user' : 'repository'),
+          stage: {
+            id: editingStage?.id,
+            title: document.getElementById('stage-title').value,
+            summary: document.getElementById('stage-summary').value,
+            instructions: document.getElementById('stage-instructions').value,
+            completionCriterion: document.getElementById('stage-criterion').value,
+            after: document.getElementById('stage-after').value || null,
+            requires: [...document.querySelectorAll('[data-stage-require]:checked')].map((input) => input.value),
+            retryTargetId: document.getElementById('stage-retry').value || null,
+            manualApproval: document.getElementById('stage-approval').checked,
+            userInput: document.getElementById('stage-input').value,
+          } }) });
         await reload();
       }
     } catch (err) { fail(err); }

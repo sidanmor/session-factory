@@ -19,10 +19,10 @@ export const STAGE_CATALOG = Object.freeze([
     },
     {
         id: "implementation",
-        title: "Implementation",
-        summary: "Build the approved change without unrelated scope.",
-        instructions: "Implement the approved plan, preserving existing behavior outside the requested scope.",
-        completionCriterion: "The planned change is implemented and focused checks pass.",
+        title: "Implementation and fix",
+        summary: "Build the approved change or fix the failure that sent it back.",
+        instructions: "Implement the approved plan. On a retry, diagnose and fix the reported failure. Preserve existing behavior outside the requested scope, and leave deployment and environment validation to their own stages.",
+        completionCriterion: "The planned change is implemented, any failure that triggered the retry has a fix with supporting evidence, and focused checks pass.",
         requires: ["plan-review"],
     },
     {
@@ -59,7 +59,7 @@ export const STAGE_CATALOG = Object.freeze([
         instructions: "Validate the deployed change in the test environment against the agreed acceptance checks.",
         completionCriterion: "The deployed test environment passes the required functional and smoke checks.",
         requires: ["test-env-deployment"],
-        retryTargetId: "test-env-deployment",
+        retryTargetId: "implementation",
     },
     {
         id: "production-approval",
@@ -77,7 +77,7 @@ export const STAGE_CATALOG = Object.freeze([
         instructions: "Deploy the approved change to production using its authorized deployment workflow.",
         completionCriterion: "The production deployment completes and the deployed version is identified.",
         requires: ["production-approval"],
-        retryTargetId: "production-approval",
+        retryTargetId: "implementation",
         userInput: "Which production deployment workflow should I use (pipeline, command, or release process)?",
     },
     {
@@ -87,7 +87,7 @@ export const STAGE_CATALOG = Object.freeze([
         instructions: "Validate the production deployment against the agreed acceptance and health checks.",
         completionCriterion: "Production passes the required functional and health checks.",
         requires: ["prod-env-deployment"],
-        retryTargetId: "production-approval",
+        retryTargetId: "implementation",
     },
 ]);
 
@@ -111,12 +111,17 @@ function slug(text) {
     return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "stage";
 }
 
-/** Validate one repository-defined stage. `takenIds` keeps generated IDs unique. */
-export function normalizeCustomStage(input, takenIds = new Set()) {
+export const MAX_STAGE_REQUIREMENTS = 10;
+
+/**
+ * Validate one repository-defined stage. `takenIds` keeps generated IDs unique; `idPrefix`
+ * namespaces generated IDs (for example by owner) so different users' stages never collide.
+ */
+export function normalizeCustomStage(input, takenIds = new Set(), { idPrefix = "custom" } = {}) {
     const title = customText(input?.title, "Stage title", 120);
     let id = String(input?.id ?? "").trim();
     if (!id) {
-        const base = `custom-${slug(title)}`;
+        const base = `${idPrefix}-${slug(title)}`;
         id = base;
         for (let n = 2; takenIds.has(id) || catalogById.has(id); n += 1) id = `${base}-${n}`;
     }
@@ -135,6 +140,11 @@ export function normalizeCustomStage(input, takenIds = new Set()) {
     if (retryTargetId) stage.retryTargetId = retryTargetId;
     const userInput = customText(input?.userInput, "User input question", 500, { required: false, multiline: true });
     if (userInput) stage.userInput = userInput;
+    const requires = Array.isArray(input?.requires) ? [...new Set(input.requires.map(String).filter(Boolean))] : [];
+    if (requires.length > MAX_STAGE_REQUIREMENTS) throw new Error(`A stage can require at most ${MAX_STAGE_REQUIREMENTS} stages.`);
+    if (requires.includes(id)) throw new Error(`${title} cannot require itself.`);
+    if (requires.length) stage.requires = requires;
+    if (input?.manualApproval === true) stage.manualApproval = true;
     return stage;
 }
 
@@ -152,7 +162,7 @@ export function mergeCatalog(customStages = []) {
         const stage = normalizeCustomStage(raw, taken);
         if (taken.has(stage.id)) throw new Error(`Duplicate custom stage ID: ${stage.id}.`);
         taken.add(stage.id);
-        return { ...stage, requires: [], custom: true };
+        return { ...stage, requires: stage.requires ?? [], custom: true, ...(raw?.owner ? { owner: String(raw.owner) } : {}) };
     });
     const knownIds = new Set([...catalogById.keys(), ...taken]);
     const byAnchor = new Map();
@@ -176,6 +186,11 @@ export function mergeCatalog(customStages = []) {
     if (unplaced) throw new Error(`${unplaced.title} has a circular placement.`);
     const positions = new Map(merged.map((stage, index) => [stage.id, index]));
     for (const stage of custom) {
+        for (const dependency of stage.requires) {
+            if (!positions.has(dependency) || positions.get(dependency) >= positions.get(stage.id)) {
+                throw new Error(`${stage.title} can only require earlier stages.`);
+            }
+        }
         if (!stage.retryTargetId) continue;
         if (!positions.has(stage.retryTargetId) || positions.get(stage.retryTargetId) >= positions.get(stage.id)) {
             throw new Error(`${stage.title} must retry an earlier stage.`);
