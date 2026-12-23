@@ -129,9 +129,22 @@ const NO_WORKSPACE = {
     resultType: "failure",
 };
 
+function runLines(run) {
+    if (!run) return [];
+    const lines = [`Session Factory run: ${run.configurationName}, flow revision ${run.revision}, status ${run.status}.`];
+    if (run.pauseReason) lines.push(`Pause reason: ${run.pauseReason}`);
+    const stage = run.stages.find((item) => item.id === run.currentStageId);
+    if (stage) {
+        const snapshot = stage.dispatchSnapshot ?? stage;
+        lines.push(`Current configured stage ID: ${stage.id}; attempt ID: ${stage.attemptId ?? "not dispatched yet"}.`);
+        lines.push(`Completion criterion: ${snapshot.completionCriterion}`);
+    }
+    return lines;
+}
+
 function asToolResult(state, headline) {
     const s = summarize(state);
-    if (!s.exists) return `${headline}\nNo mission plan exists yet.`;
+    if (!s.exists) return [headline, "No mission plan exists yet.", ...runLines(s.run)].join("\n");
     const lines = [
         headline,
         `Mission: ${s.mission}`,
@@ -144,16 +157,7 @@ function asToolResult(state, headline) {
     if (s.turn?.lastOutcome && s.turn.lastOutcome !== "completed") {
         lines.push(`Previous turn outcome: ${s.turn.lastOutcome}`);
     }
-    if (s.run) {
-        lines.push(`Configured run: ${s.run.configurationName}, flow revision ${s.run.revision}, status ${s.run.status}.`);
-        if (s.run.pauseReason) lines.push(`Pause reason: ${s.run.pauseReason}`);
-        const stage = s.run.stages.find((item) => item.id === s.run.currentStageId);
-        if (stage) {
-            const snapshot = stage.dispatchSnapshot ?? stage;
-            lines.push(`Current configured stage ID: ${stage.id}; attempt ID: ${stage.attemptId ?? "not dispatched yet"}.`);
-            lines.push(`Completion criterion: ${snapshot.completionCriterion}`);
-        }
-    }
+    lines.push(...runLines(s.run));
     return lines.join("\n");
 }
 
@@ -218,12 +222,7 @@ const tools = [
             required: ["step", "status"],
         },
         handler: toolHandler(async (ws, args) => {
-            const next = await withState(ws, (cur) => {
-                if (cur?.run && ["running", "paused", "awaiting_approval"].includes(cur.run.status)) {
-                    throw new MissionFlowError("A configured run owns this flow. Report completion with mission_flow_complete_configured_stage.");
-                }
-                return updateStep(cur, args);
-            });
+            const next = await withState(ws, (cur) => updateStep(cur, args));
             return asToolResult(next, `Step ${args.step} updated.`);
         }),
     },
@@ -240,12 +239,7 @@ const tools = [
             required: ["reason"],
         },
         handler: toolHandler(async (ws, args) => {
-            const next = await withState(ws, (cur) => {
-                if (cur?.run && ["running", "paused", "awaiting_approval"].includes(cur.run.status)) {
-                    throw new MissionFlowError("Use the configured run controls to pause or stop this flow.");
-                }
-                return setBlocker(cur, args);
-            });
+            const next = await withState(ws, (cur) => setBlocker(cur, args));
             return asToolResult(next, args.reason ? "Blocker recorded." : "Blocker cleared.");
         }),
     },
@@ -413,7 +407,7 @@ async function autoOpenCanvas(s) {
 }
 
 function stagePromptFor(state, stage) {
-    return configuredStagePrompt(state.run, stage, { prefix: RUN_PREFIX, mission: state.mission });
+    return configuredStagePrompt(state.run, stage, { prefix: RUN_PREFIX, mission: state.run.mission ?? "" });
 }
 
 async function dispatchConfiguredStage(s, attemptId = randomUUID(), { alreadyPrepared = false } = {}) {

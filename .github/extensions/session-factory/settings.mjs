@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const VIEWS = Object.freeze(["list", "graph", "timeline"]);
-export const SCOPES = Object.freeze(["mission", "session", "dashboard"]);
+export const SCOPES = Object.freeze(["mission", "session", "factory", "dashboard"]);
 export const DEFAULT_SETTINGS = Object.freeze({ autoMissionFlow: true, defaultView: "list", defaultScope: "mission" });
 
 export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(homedir(), ".copilot")) {

@@ -335,6 +335,10 @@ test("configuration and live-run controls are present and the canvas script pars
     const { renderPage } = await import("../canvas-page.mjs");
     const html = renderPage("test-token");
     assert.match(html, /id="configurations-btn"/);
+    assert.match(html, /<button[^>]*data-scope="factory"[^>]*>Session Factory<\/button>/);
+    assert.match(html, /<option value="factory">Session Factory<\/option>/);
+    assert.match(html, /function renderFactory/);
+    assert.match(html, /data-goto-scope="factory"/);
     assert.match(html, /data-stage-check/);
     assert.match(html, /Flow preview/);
     assert.match(html, /retry-paths/);
@@ -573,7 +577,8 @@ test("configured run pins stages and advances only on a matching evidence report
     assert.equal(state.run.configurationRevision, 3);
     assert.equal(state.run.revision, 1);
     assert.equal(state.run.stages[0].dispatchState, "sending");
-    assert.equal(state.steps[0].stageId, "investigate");
+    assert.equal(state.run.mission, "Ship feature");
+    assert.equal(state.steps.length, 0);
     state = confirmConfiguredDispatch(state, "attempt-1");
     assert.equal(state.run.stages[0].dispatchState, "sent");
     assert.equal(state.run.stages[0].dispatchRevision, 1);
@@ -583,8 +588,8 @@ test("configured run pins stages and advances only on a matching evidence report
     state = completeConfiguredStage(state, {
         stageId: "investigate", attemptId: "attempt-1", evidence: "Inspected src/feature.mjs and confirmed behavior.",
     });
-    assert.equal(state.steps[0].status, "done");
-    assert.equal(state.steps[0].evidence, "Inspected src/feature.mjs and confirmed behavior.");
+    assert.equal(state.run.stages[0].status, "done");
+    assert.equal(state.run.stages[0].evidence, "Inspected src/feature.mjs and confirmed behavior.");
     assert.equal(state.run.currentStageId, "implement");
     assert.equal(state.run.stages[1].dispatchState, "ready");
     assert.equal(state.run.status, "running");
@@ -648,7 +653,6 @@ test("production deployment waits for approval and failed production validation 
     assert.equal(state.run.status, "awaiting_approval");
     assert.equal(state.run.stages.find((stage) => stage.id === "production-approval").dispatchState, "approval");
     assert.match(contextReminder(state), /manual production approval is pending/i);
-    assert.throws(() => setPlan(state, { mission: "Bypass approval", steps: ["Deploy"] }), /owns this flow/);
     const anotherConfiguration = {
         id: "another-config",
         name: "Another release workflow",
@@ -709,9 +713,9 @@ test("live run edits preserve stable IDs and completed stage evidence", () => {
     assert.equal(edited.run.currentStageId, "implement");
     assert.equal(edited.run.stages[1].title, "Build feature");
     assert.equal(edited.run.stages[1].dispatchSnapshot.title, "Implement");
-    assert.equal(edited.steps[0].status, "done");
-    assert.equal(edited.steps[0].evidence, "Inspected existing behavior.");
-    assert.equal(edited.steps[1].status, "active");
+    assert.equal(edited.run.stages[0].status, "done");
+    assert.equal(edited.run.stages[0].evidence, "Inspected existing behavior.");
+    assert.equal(edited.run.stages[1].status, "active");
     assert.equal(edited.run.stages[3].status, "pending");
     assert.throws(() => editConfiguredRun(edited, [
         { ...stages[0], title: "Changed completed stage" }, ...stages.slice(1),
@@ -831,7 +835,22 @@ test("restart invalidates the old attempt and redispatches only at the turn boun
     assert.equal(state.run.stages[0].attemptId, "attempt-2");
 });
 
-test("manual plan edits are blocked while a configured flow owns the checklist", () => {
-    const state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-5", attemptId: "attempt-1" });
-    assert.throws(() => setPlan(state, { mission: "Changed", steps: ["Other"] }), MissionFlowError);
+test("the agent's mission checklist is independent of the Session Factory run", () => {
+    let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-5", attemptId: "attempt-1" });
+    state = setPlan(state, { mission: "Investigate the feature", steps: ["Read code", "Write notes"] });
+    state = updateStep(state, { step: 1, status: "active" });
+    assert.deepEqual(state.steps.map((step) => step.title), ["Read code", "Write notes"]);
+    assert.equal(state.run.currentStageId, "investigate");
+    assert.equal(state.run.stages.length, 3);
+
+    state = setPlan(state, { mission: "Implement the feature", steps: ["Edit"], newMission: true });
+    assert.equal(state.pastMissions.length, 1);
+    assert.equal(state.run.id, "run-5");
+    assert.equal(summarize(state).run.id, "run-5");
+    assert.equal(carryLinks(state, createDraft(["hello"])).run.id, "run-5");
+
+    const reminder = contextReminder(state);
+    assert.match(reminder, /\[Session Factory configured run\] Feature workflow/);
+    assert.match(reminder, /\[Session Factory mission flow\] Mission: Implement the feature/);
+    assert.equal(summarize(startConfiguredRun(null, config, { mission: "x", runId: "r", attemptId: "a" })).run.id, "r");
 });

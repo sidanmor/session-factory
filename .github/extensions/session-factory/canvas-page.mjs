@@ -166,6 +166,7 @@ export function renderPage(token) {
 </head>
 <body>
 <div class="toolbar">
+  <button class="btn" type="button" data-scope="factory" aria-pressed="false" title="Session Factory: configured stages from planning to production">Session Factory</button>
   <div class="seg" role="group" aria-label="Flow scope">
     <button type="button" data-scope="mission" aria-pressed="true">Current Mission</button>
     <button type="button" data-scope="session" aria-pressed="false">Full Session</button>
@@ -199,6 +200,7 @@ export function renderPage(token) {
       <select id="default-scope">
         <option value="mission">Current Mission</option>
         <option value="session">Full Session</option>
+        <option value="factory">Session Factory</option>
         <option value="dashboard">All Sessions</option>
       </select>
     </label>
@@ -464,17 +466,39 @@ function runPanel(run) {
     (['completed', 'stopped'].includes(run.status) ? '<button class="btn" data-run-save>Save as configuration</button>' : '') +
     '</div></div></section>';
 }
+function factoryLink(run) {
+  if (!run || !['running', 'paused', 'awaiting_approval'].includes(run.status)) return '';
+  const stage = run.stages.find((item) => item.id === run.currentStageId);
+  return '<div class="notice">Session Factory: <strong>' + esc(run.configurationName) + '</strong> · ' + esc(run.status) +
+    (stage ? ' · stage: ' + esc(stage.title) : '') +
+    ' <button class="btn" data-goto-scope="factory">Open Session Factory</button></div>';
+}
+function renderFactory(s) {
+  const run = s.run;
+  const head = '<h1>Session Factory</h1><p class="muted">The full session pipeline, from planning and implementation to deployment and validation. ' +
+    'Session Factory runs one stage at a time; the agent tracks its own work for each stage in Current Mission.</p>' +
+    '<p><button class="btn primary" data-open-configurations>Configurations</button></p>';
+  if (!run) {
+    return head + '<p class="muted">No Session Factory run in this session yet. Open Configurations to set up the stages, then Start one.</p>';
+  }
+  const done = run.stages.filter((stage) => stage.status === 'done').length;
+  const pct = run.stages.length ? Math.round((done / run.stages.length) * 100) : 0;
+  return head + (run.mission && run.mission !== run.configurationName ? '<p class="mission">' + esc(run.mission) + '</p>' : '') +
+    '<div><strong>' + done + '/' + run.stages.length + '</strong> stages done</div>' +
+    '<div class="bar"><div style="width:' + pct + '%"></div></div>' + runPanel(run);
+}
 function render(s) {
   const auto = !!s.settings?.autoMissionFlow;
   const tag = automaticTag(auto);
+  const factory = factoryLink(s.run);
   if (!s.exists) {
-    return '<h1>Session Flow</h1>' + tag + runPanel(s.run) + (auto
+    return '<h1>Session Flow</h1>' + tag + factory + (auto
       ? '<p class="muted">Waiting for the first prompt. Copilot will draft the mission from this chat and keep the plan updated automatically.</p>'
       : '<p class="muted">No mission yet. Ask Copilot to plan the session\\'s mission, start from a template, or turn on automatic mission flow in settings (⚙).</p>') +
-      '<p><button class="btn" data-open-configurations>Start from a configuration</button> <button class="btn" data-open-templates>Start from a template</button></p>';
+      '<p><button class="btn" data-open-templates>Start from a template</button></p>';
   }
   if (s.draft || !s.steps.length) {
-    return '<h1>Mission <span class="badge draft">draft</span></h1>' + tag + runPanel(s.run) + '<p class="mission">' + esc(s.mission) + '</p>' +
+    return '<h1>Mission <span class="badge draft">draft</span></h1>' + tag + factory + '<p class="mission">' + esc(s.mission) + '</p>' +
       '<div class="notice">' + (auto
         ? 'Drafted from this chat. Copilot will build the plan steps on its next turn.'
         : 'Drafted from this chat. Ask Copilot to plan the mission, or turn on automatic mission flow in settings (⚙).') +
@@ -489,7 +513,7 @@ function render(s) {
   const body = view === 'graph' ? graphView(s)
     : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [{ ...st, start: st.startedAt, end: st.finishedAt }, ...(st.children || []).map(childRow)]), 'No step has started yet.')
     : listView(s);
-  return '<h1>Mission</h1>' + tag + runPanel(s.run) + '<p class="mission">' + esc(s.mission) + '</p>' +
+  return '<h1>Mission</h1>' + tag + factory + '<p class="mission">' + esc(s.mission) + '</p>' +
     progressSummary(s) + turn + blocker + stalledBanner(s.stalledStep) + nestedStrip(s) +
     '<div class="muted">Click a step for details or Ask Copilot.</div>' + body + activityList(s);
 }
@@ -521,7 +545,7 @@ function renderSession(s) {
     const summary = (m.draft ? 'Draft' : m.progress.done + '/' + m.progress.total + ' steps done') +
       (kids.length ? ' · ' + kids.length + ' nested session' + (kids.length === 1 ? '' : 's') : '');
     const blocker = m.blocker ? '<div class="detail">Blocker: ' + esc(m.blocker.reason) + '</div>' : '';
-    return (current ? runPanel(m.run) : '') + blocker + (m.steps.length
+    return blocker + (m.steps.length
       ? '<details><summary class="detail">' + summary + '</summary>' + listView(m, stepDetail, index) + '</details>'
       : '<div class="detail">' + summary + '</div>') + kids.map(childLine).join('');
   };
@@ -613,11 +637,13 @@ async function postSettings(patch) {
   return api('./settings', { method: 'POST', body: JSON.stringify(patch) });
 }
 function paint() {
-  viewSeg.hidden = scope === 'dashboard';
+  viewSeg.hidden = scope === 'dashboard' || scope === 'factory';
   if (scope === 'session') {
     root.innerHTML = sessionFlow ? renderSession(sessionFlow) : '<p class="muted">' + (sessionError || 'Loading full session flow…') + '</p>';
   } else if (scope === 'dashboard') {
     root.innerHTML = dashboard ? renderDashboard(dashboard) : '<p class="muted">' + (dashboardError || 'Scanning sessions…') + '</p>';
+  } else if (scope === 'factory') {
+    root.innerHTML = lastState ? renderFactory(lastState) : '<p class="muted">Loading Session Factory…</p>';
   } else {
     root.innerHTML = lastState ? render(lastState) : '<p class="muted">Loading session flow…</p>';
   }
@@ -664,7 +690,7 @@ function setView(next) {
   viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
 }
 function setScope(next) {
-  scope = ['session', 'dashboard'].includes(next) ? next : 'mission';
+  scope = ['session', 'factory', 'dashboard'].includes(next) ? next : 'mission';
   scopeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scope === scope)));
 }
 viewButtons.forEach((b) => b.addEventListener('click', () => {
@@ -774,6 +800,8 @@ function handleActivate(target) {
   const askBtn = target.closest('[data-ask]');
   if (askBtn) { ask(askBtn.dataset.ask, askBtn.dataset.askStep, askBtn); return true; }
   if (target.closest('[data-open-configurations]')) { openConfigurations(); return true; }
+  const gotoScope = target.closest('[data-goto-scope]');
+  if (gotoScope) { setScope(gotoScope.dataset.gotoScope); closeDrawer(); paint(); return true; }
   if (target.closest('[data-run-edit]')) { openRunEditor(); return true; }
   const runActionButton = target.closest('[data-run-action]');
   if (runActionButton) { runAction(runActionButton.dataset.runAction); return true; }
@@ -932,7 +960,7 @@ async function openConfigurations() {
             action: 'start', configurationId: start.dataset.configStart,
           }) });
           lastState = { ...result, settings: lastState?.settings };
-          last = ''; paint(); closeModal();
+          last = ''; setScope('factory'); paint(); closeModal();
         } else if (edit) {
           openConfigurationEditor(configurations.find((item) => item.id === edit.dataset.configEdit), stageCatalog);
         } else if (remove) {
@@ -1160,7 +1188,7 @@ async function tick() {
           refreshDashboard(true);
         }
       }
-      if (scope === 'mission' || initializeView) paint();
+      if (scope === 'mission' || scope === 'factory' || initializeView) paint();
     }
   } catch (e) { /* extension may be reloading; keep last render */ }
 }

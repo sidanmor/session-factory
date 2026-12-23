@@ -98,9 +98,6 @@ export class MissionFlowError extends Error {}
  * evidence and note, so replanning never silently un-completes work.
  */
 export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString()) {
-    if (prev?.run && ["running", "paused", "awaiting_approval"].includes(prev.run.status)) {
-        throw new MissionFlowError("A configured run owns this flow. Edit or stop the run from Session Flow.");
-    }
     const titles = (steps ?? []).map((s) => oneLine(s, 200)).filter(Boolean);
     if (!oneLine(mission, 500)) throw new MissionFlowError("mission must be a non-empty string.");
     if (titles.length === 0) throw new MissionFlowError("steps must contain at least one non-empty step.");
@@ -114,7 +111,6 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
         carryLinks(prev, state);
     }
     delete state.draft;
-    delete state.run;
     const previous = new Map(state.steps.map((s) => [s.title.toLowerCase(), s]));
     const isRevision = state.steps.length > 0;
     const blockedTitle = state.blocker?.step ? state.steps[state.blocker.step - 1]?.title.toLowerCase() : null;
@@ -206,7 +202,7 @@ function stepForRunStage(state, stage) {
     return state.steps.find((step) => step.stageId === stage.id);
 }
 
-/** Start a pinned copy of a saved configuration as the session's active flow. */
+/** Start a pinned copy of a saved configuration. The run is independent of the agent's mission checklist. */
 export function startConfiguredRun(prev, configuration, { mission, runId, attemptId }, now = new Date().toISOString()) {
     if (prev?.run && ["running", "paused", "awaiting_approval"].includes(prev.run.status)) {
         throw new MissionFlowError("A configured run is already active.");
@@ -214,18 +210,7 @@ export function startConfiguredRun(prev, configuration, { mission, runId, attemp
     const stages = normalizeRunStages(configuration?.stages);
     const missionName = oneLine(mission, 500) || oneLine(configuration?.name, 500);
     if (!missionName || !runId || !attemptId) throw new MissionFlowError("Run identity and mission are required.");
-    let state = setPlan(prev, {
-        mission: missionName,
-        newMission: (prev?.steps?.length ?? 0) > 0,
-        steps: stages.map((stage) => stage.title),
-    }, now);
-    state.steps = state.steps.map((step, index) => ({
-        ...step,
-        stageId: stages[index].id,
-    }));
-    state.steps = state.steps.map((step, index) => index === 0
-        ? { ...step, status: "active", startedAt: now }
-        : step);
+    const state = prev ? clone(prev) : emptyState(now);
     const runStages = stages.map((stage, index) => ({
         ...stage,
         status: index === 0 ? "active" : "pending",
@@ -241,6 +226,7 @@ export function startConfiguredRun(prev, configuration, { mission, runId, attemp
         configurationId: configuration.id,
         configurationName: configuration.name,
         configurationRevision: configuration.revision,
+        mission: missionName,
         revision: 1,
         status: "running",
         currentStageId: stages[0].id,
@@ -710,14 +696,6 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
     state.run.stages = nextStages;
     state.run.revision += 1;
     state.run.suggestion = null;
-    state.steps = nextStages.map((stage) => {
-        const old = prev.steps.find((step) => step.stageId === stage.id);
-        return {
-            ...(old ?? { status: "pending", updatedAt: now }),
-            stageId: stage.id,
-            title: stage.title,
-        };
-    });
     touchRun(state, `Run flow updated to revision ${state.run.revision} by ${source}`, now);
     state.run.updatedAt = now;
     return state;
@@ -939,6 +917,8 @@ export function carryLinks(from, next) {
     if (!next || !from) return next;
     if (from.parent && !next.parent) next.parent = from.parent;
     if (from.children?.length && !next.children?.length) next.children = structuredClone(from.children);
+    // The Session Factory run outlives individual missions.
+    if (from.run && !next.run) next.run = structuredClone(from.run);
     return next;
 }
 
@@ -1062,7 +1042,6 @@ function missionSnapshot(state) {
         blocker: state.blocker,
         progress: progress(state),
         draft: !!state.draft,
-        run: state.run ?? null,
         startedAt: state.planCreatedAt ?? state.createdAt,
         updatedAt: state.updatedAt,
     };
@@ -1090,7 +1069,7 @@ export function summarizeSession(state, prompts) {
 /** Compact snapshot for the canvas and tool results. */
 export function summarize(state) {
     if (!state || !state.mission) {
-        return { exists: false };
+        return { exists: false, run: state?.run ?? null };
     }
     return {
         exists: true,
@@ -1105,30 +1084,37 @@ export function summarize(state) {
     };
 }
 
+function runReminder(state) {
+    const run = state?.run;
+    if (!run || !["running", "paused", "awaiting_approval"].includes(run.status)) return [];
+    const stage = run.stages.find((item) => item.id === run.currentStageId);
+    return [
+        `[Session Factory configured run] ${run.configurationName} — revision ${run.revision}.`,
+        `Run status: ${run.status}${run.pauseReason ? ` (${run.pauseReason})` : ""}.`,
+        stage ? `Current stage: ${stage.title}.` : "There is no active stage.",
+        run.status === "awaiting_approval"
+            ? "A manual production approval is pending. Do not deploy or advance; wait for the user to approve, record a completed rollback, or stop the run in Session Flow."
+            : "Session Factory owns the stage order. Do not advance stages yourself. Complete the current stage only with mission_flow_complete_configured_stage using the supplied stage ID, attempt ID, and verified evidence. Suggestions must use mission_flow_suggest_configured_run_edit and await user approval. The mission checklist is separate: keep using it for your own work inside the current stage.",
+    ];
+}
+
 /**
  * Short context injected into each prompt. Without automatic mode it appears
- * only while a mission exists; with automatic mode it also tells the agent to
- * build and maintain the plan within the same turn.
+ * only while a mission or Session Factory run exists; with automatic mode it
+ * also tells the agent to build and maintain the plan within the same turn.
  */
 export function contextReminder(state, { auto = false } = {}) {
+    const lines = [...runReminder(state), ...missionReminder(state, { auto })];
+    return lines.length ? lines.join("\n") : undefined;
+}
+
+function missionReminder(state, { auto }) {
     if (!state?.mission) {
-        if (!auto) return undefined;
+        if (!auto) return [];
         return [
             "[Session Factory mission flow] Automatic mode is on and this session has no mission plan yet.",
             "Before your final answer this turn, call mission_flow_set_plan with a one-sentence mission and 3–7 ordered steps derived from the whole conversation, then mark the step you are working on active. Follow the mission-flow skill.",
-        ].join("\n");
-    }
-    if (state.run && ["running", "paused", "awaiting_approval"].includes(state.run.status)) {
-        const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
-        const approvalPending = state.run.status === "awaiting_approval";
-        return [
-            `[Session Factory configured run] ${state.run.configurationName} — revision ${state.run.revision}.`,
-            `Run status: ${state.run.status}${state.run.pauseReason ? ` (${state.run.pauseReason})` : ""}.`,
-            stage ? `Current stage: ${stage.title}.` : "There is no active stage.",
-            approvalPending
-                ? "A manual production approval is pending. Do not deploy or advance; wait for the user to approve, record a completed rollback, or stop the run in Session Flow."
-                : "Session Factory owns stage order. Do not edit the flow or advance stages yourself. Complete the current stage only with mission_flow_complete_configured_stage using the supplied stage ID, attempt ID, and verified evidence. Suggestions must use mission_flow_suggest_configured_run_edit and await user approval.",
-        ].join("\n");
+        ];
     }
     const { done, total } = progress(state);
     const active = activeStep(state);
@@ -1160,5 +1146,5 @@ export function contextReminder(state, { auto = false } = {}) {
     lines.push(
         "Follow the mission-flow skill: call mission_flow_get if unsure, update steps with mission_flow_update_step only after verifying the work, and never mark a step done just because a reply says so.",
     );
-    return lines.join("\n");
+    return lines;
 }

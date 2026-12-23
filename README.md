@@ -42,7 +42,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   **List / Graph** switch — List shows the checklist, Graph shows a flow from Start through each
   step to Mission complete, with arrows colored by progress — and the ⚙ settings button. The
   toolbar switch is local to the open canvas. Settings include a **Default view** selector
-  (List, Graph or Timeline) and a **Default flow** selector (Current Mission, Full Session or All Sessions); both
+  (List, Graph or Timeline) and a **Default flow** selector (Current Mission, Full Session, Session Factory or All Sessions); both
   apply to newly opened canvases and are remembered across sessions.
   Settings are saved through a per-server-token POST.
 
@@ -92,7 +92,11 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Templates.** *Templates* lists built-in plans (Bug fix, Feature + PR, Investigation, Refactor)
   and your own, saved from the current plan to `artifacts/templates.json`. Applying one when a
   plan exists starts a new mission and archives the current one.
-- **Configured runs.** *Configurations* lets you select reusable stages with checkboxes and preview
+- **Configured runs (Session Factory view).** The **Session Factory** toolbar button opens a
+  separate view for the whole pipeline, from planning and implementation to deployment and
+  validation: the run's stage graph, retry routes, and its controls. It is independent of
+  **Current Mission**, which keeps showing the agent's own checklist; during a run the agent still
+  plans and tracks its work for the current stage there. *Configurations* lets you select reusable stages with checkboxes and preview
   their ordered flow graph. The catalog contains Feature plan, Plan review, Implementation,
   Implementation review, Build & automated checks, Test env deployment, Test env validation,
   Production approval, Prod env deployment, and Prod env validation. Prerequisites must be selected;
@@ -141,7 +145,7 @@ A global setting, **on by default**, toggled from the canvas ⚙ settings button
 `$COPILOT_HOME/extensions/session-factory/artifacts/settings.json` (default `~/.copilot`).
 Automatic mission flow is on by default. **Default view** starts at List and can be changed to
 Graph or Timeline in settings. **Default flow** starts at Current Mission and can be changed to
-Full Session or All Sessions in settings. Choosing a flow or view from the toolbar affects only the open canvas; new
+Full Session, Session Factory or All Sessions in settings. Choosing a flow or view from the toolbar affects only the open canvas; new
 canvas instances use the selected defaults. Existing `view` preferences are migrated to
 `defaultView` when settings are loaded. When automatic mission flow is on:
 

@@ -55,11 +55,13 @@ the previous answer. Rules below still apply: never mark a step done without ver
 
 ## Configured runs
 
-When the reminder says a **configured run** is active, Session Factory owns the ordered flow and
+When the reminder says a **configured run** is active, Session Factory owns the ordered stages and
 dispatches one stage at a time. Carry out only the current stage, verify its completion criterion,
 and call `mission_flow_complete_configured_stage` with the exact IDs and evidence in the stage
-prompt. Do not edit the checklist with `mission_flow_set_plan` or `mission_flow_update_step`, and
-do not start the next stage yourself. If the flow needs to change, use
+prompt. Do not start the next stage yourself. The run is separate from your mission checklist: keep
+using `mission_flow_set_plan` and `mission_flow_update_step` as usual to plan and track your own
+work inside the current stage (the user sees the run in the **Session Factory** view and your
+checklist in **Current Mission**). If the stage flow needs to change, use
 `mission_flow_suggest_configured_run_edit`; it remains a proposal until the user approves it in
 Session Flow. When the stage prompt says the run is starting, first show the user the listed flow
 in chat. When it says the stage needs user input, ask that question with `ask_user` (unless the
