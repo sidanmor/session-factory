@@ -910,7 +910,7 @@ async function openConfigurations() {
     const { configurations, stageCatalog = [] } = await api('./configurations');
     modalBody.innerHTML =
       '<p class="muted">Start a pinned, ordered workflow in this session. The agent completes one stage at a time; you can edit the flow while it runs.</p>' +
-      '<div class="controls"><div class="line"><input class="txt" id="run-mission" aria-label="Run mission" placeholder="Mission (optional; defaults to configuration name)" />' +
+      '<div class="controls"><div class="line">' +
       '<button class="btn primary" id="config-new">New configuration</button></div></div>' +
       (configurations.length ? configurations.map((configuration) =>
         '<div class="tpl"><div class="thead"><strong>' + esc(configuration.name) + '</strong><span>' +
@@ -930,7 +930,6 @@ async function openConfigurations() {
         if (start) {
           const result = await api('./run', { method: 'POST', body: JSON.stringify({
             action: 'start', configurationId: start.dataset.configStart,
-            mission: document.getElementById('run-mission').value,
           }) });
           lastState = { ...result, settings: lastState?.settings };
           last = ''; paint(); closeModal();

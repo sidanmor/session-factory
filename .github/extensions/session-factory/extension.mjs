@@ -281,7 +281,7 @@ const tools = [
         },
         handler: toolHandler(async (ws, args) => {
             const next = await withState(ws, (cur) => failConfiguredStage(cur, args));
-            const target = next.run?.currentStageId
+            const target = next.run?.status !== "paused" && next.run?.currentStageId
                 ? next.run.stages.find((stage) => stage.id === next.run.currentStageId)
                 : null;
             return asToolResult(next, target?.manualApproval
