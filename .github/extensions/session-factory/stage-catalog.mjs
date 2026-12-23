@@ -97,24 +97,112 @@ export function getCatalogStage(id) {
     return catalogById.get(String(id ?? "")) ?? null;
 }
 
-export function buildCatalogStages(stageIds) {
+export const MAX_CUSTOM_STAGES = 20;
+
+function customText(value, label, max, { required = true, multiline = false } = {}) {
+    let text = String(value ?? "");
+    text = multiline ? text.replace(/\r\n?/g, "\n").trim() : text.replace(/\s+/g, " ").trim();
+    if (!text && required) throw new Error(`${label} must not be empty.`);
+    if (text.length > max) throw new Error(`${label} must be ${max} characters or fewer.`);
+    return text;
+}
+
+function slug(text) {
+    return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "stage";
+}
+
+/** Validate one repository-defined stage. `takenIds` keeps generated IDs unique. */
+export function normalizeCustomStage(input, takenIds = new Set()) {
+    const title = customText(input?.title, "Stage title", 120);
+    let id = String(input?.id ?? "").trim();
+    if (!id) {
+        const base = `custom-${slug(title)}`;
+        id = base;
+        for (let n = 2; takenIds.has(id) || catalogById.has(id); n += 1) id = `${base}-${n}`;
+    }
+    if (!/^[\w-]{1,80}$/.test(id)) throw new Error("Stage IDs may contain only letters, numbers, _ or -.");
+    if (catalogById.has(id)) throw new Error(`${id} is a built-in stage ID.`);
+    const instructions = customText(input?.instructions, "Stage instructions", 4000, { multiline: true });
+    const stage = {
+        id,
+        title,
+        summary: customText(input?.summary, "Stage summary", 200, { required: false }) || instructions.split("\n")[0].slice(0, 200),
+        instructions,
+        completionCriterion: customText(input?.completionCriterion, "Completion criterion", 1000, { multiline: true }),
+        after: input?.after ? String(input.after) : null,
+    };
+    const retryTargetId = input?.retryTargetId ? String(input.retryTargetId) : "";
+    if (retryTargetId) stage.retryTargetId = retryTargetId;
+    const userInput = customText(input?.userInput, "User input question", 500, { required: false, multiline: true });
+    if (userInput) stage.userInput = userInput;
+    return stage;
+}
+
+/**
+ * The built-in catalog plus repository custom stages, each placed right after its `after` stage
+ * (or first when `after` is empty). Retry routes must point to an earlier stage.
+ */
+export function mergeCatalog(customStages = []) {
+    if (!Array.isArray(customStages) || customStages.length === 0) {
+        return STAGE_CATALOG.map((stage) => ({ ...stage, requires: [...stage.requires] }));
+    }
+    if (customStages.length > MAX_CUSTOM_STAGES) throw new Error(`A repository can define at most ${MAX_CUSTOM_STAGES} custom stages.`);
+    const taken = new Set();
+    const custom = customStages.map((raw) => {
+        const stage = normalizeCustomStage(raw, taken);
+        if (taken.has(stage.id)) throw new Error(`Duplicate custom stage ID: ${stage.id}.`);
+        taken.add(stage.id);
+        return { ...stage, requires: [], custom: true };
+    });
+    const knownIds = new Set([...catalogById.keys(), ...taken]);
+    const byAnchor = new Map();
+    for (const stage of custom) {
+        const anchor = stage.after && knownIds.has(stage.after) && stage.after !== stage.id ? stage.after : null;
+        if (stage.after && !anchor) throw new Error(`${stage.title} is placed after an unknown stage: ${stage.after}.`);
+        if (!byAnchor.has(anchor)) byAnchor.set(anchor, []);
+        byAnchor.get(anchor).push(stage);
+    }
+    const merged = [];
+    const placed = new Set();
+    const emit = (stage) => {
+        if (placed.has(stage.id)) return;
+        placed.add(stage.id);
+        merged.push(stage.custom ? stage : { ...stage, requires: [...stage.requires] });
+        for (const child of byAnchor.get(stage.id) ?? []) emit(child);
+    };
+    for (const stage of byAnchor.get(null) ?? []) emit(stage);
+    for (const stage of STAGE_CATALOG) emit(stage);
+    const unplaced = custom.find((stage) => !placed.has(stage.id));
+    if (unplaced) throw new Error(`${unplaced.title} has a circular placement.`);
+    const positions = new Map(merged.map((stage, index) => [stage.id, index]));
+    for (const stage of custom) {
+        if (!stage.retryTargetId) continue;
+        if (!positions.has(stage.retryTargetId) || positions.get(stage.retryTargetId) >= positions.get(stage.id)) {
+            throw new Error(`${stage.title} must retry an earlier stage.`);
+        }
+    }
+    return merged;
+}
+
+export function buildCatalogStages(stageIds, catalog = STAGE_CATALOG) {
     if (!Array.isArray(stageIds) || stageIds.length === 0) {
         throw new Error("Select at least one stage.");
     }
+    const byId = new Map(catalog.map((stage) => [stage.id, stage]));
     const selected = new Set(stageIds.map(String));
     if (selected.size !== stageIds.length) throw new Error("A stage can only be selected once.");
-    const unknown = [...selected].find((id) => !catalogById.has(id));
+    const unknown = [...selected].find((id) => !byId.has(id));
     if (unknown) throw new Error(`Unknown session stage: ${unknown}.`);
     const missing = [];
-    for (const stage of STAGE_CATALOG) {
+    for (const stage of catalog) {
         if (!selected.has(stage.id)) continue;
         for (const dependency of stage.requires) {
-            if (!selected.has(dependency)) missing.push(`${stage.title} requires ${catalogById.get(dependency).title}.`);
+            if (!selected.has(dependency)) missing.push(`${stage.title} requires ${byId.get(dependency)?.title ?? dependency}.`);
         }
         if (stage.retryTargetId && !selected.has(stage.retryTargetId)) {
-            missing.push(`${stage.title} needs ${catalogById.get(stage.retryTargetId).title} selected for its retry route.`);
+            missing.push(`${stage.title} needs ${byId.get(stage.retryTargetId)?.title ?? stage.retryTargetId} selected for its retry route.`);
         }
     }
     if (missing.length) throw new Error(missing.join(" "));
-    return STAGE_CATALOG.filter((stage) => selected.has(stage.id)).map((stage) => ({ ...stage, requires: [...stage.requires] }));
+    return catalog.filter((stage) => selected.has(stage.id)).map((stage) => ({ ...stage, requires: [...stage.requires] }));
 }

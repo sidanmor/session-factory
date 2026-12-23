@@ -156,6 +156,12 @@ function normalizeRunStages(stages) {
             throw new MissionFlowError("Stage instructions or completion criterion exceed the allowed length.");
         }
         ids.add(id);
+        const custom = {};
+        if (!catalog) {
+            if (raw?.summary) custom.summary = oneLine(raw.summary, 200);
+            if (raw?.retryTargetId) custom.retryTargetId = String(raw.retryTargetId);
+            if (typeof raw?.userInput === "string" && raw.userInput.trim()) custom.userInput = raw.userInput.trim().slice(0, 500);
+        }
         return {
             id,
             title,
@@ -168,18 +174,19 @@ function normalizeRunStages(stages) {
                 retryTargetId: catalog.retryTargetId ?? null,
                 manualApproval: !!catalog.manualApproval,
                 userInput: catalog.userInput ?? null,
-            } : {}),
+            } : custom),
         };
     });
     const positions = new Map(normalized.map((stage, index) => [stage.id, index]));
     for (const stage of normalized) {
-        if (!stage.catalogId) continue;
-        for (const dependency of stage.requires) {
-            if (!positions.has(dependency)) {
-                throw new MissionFlowError(`${stage.title} requires ${getCatalogStage(dependency)?.title ?? dependency}.`);
-            }
-            if (positions.get(dependency) >= positions.get(stage.id)) {
-                throw new MissionFlowError("Selected stages must follow the catalog order and prerequisite order.");
+        if (stage.catalogId) {
+            for (const dependency of stage.requires) {
+                if (!positions.has(dependency)) {
+                    throw new MissionFlowError(`${stage.title} requires ${getCatalogStage(dependency)?.title ?? dependency}.`);
+                }
+                if (positions.get(dependency) >= positions.get(stage.id)) {
+                    throw new MissionFlowError("Selected stages must follow the catalog order and prerequisite order.");
+                }
             }
         }
         if (stage.retryTargetId && !positions.has(stage.retryTargetId)) {

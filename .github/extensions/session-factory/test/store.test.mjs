@@ -49,7 +49,7 @@ import {
     updateStep,
 } from "../store.mjs";
 import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, settingsFilePath } from "../settings.mjs";
-import { buildCatalogStages, STAGE_CATALOG } from "../stage-catalog.mjs";
+import { buildCatalogStages, mergeCatalog, STAGE_CATALOG } from "../stage-catalog.mjs";
 
 const plan = () => setPlan(null, { mission: "Ship feature", steps: ["Design", "Build", "Test"] });
 
@@ -340,6 +340,10 @@ test("configuration and live-run controls are present and the canvas script pars
     assert.match(html, /function renderFactory/);
     assert.match(html, /data-goto-scope="factory"/);
     assert.match(html, /data-stage-check/);
+    assert.match(html, /data-start-default/);
+    assert.match(html, /data-config-default/);
+    assert.match(html, /id="config-scope"/);
+    assert.match(html, /function openCustomStages/);
     assert.match(html, /Flow preview/);
     assert.match(html, /retry-paths/);
     assert.match(html, /data-run-action="restart"/);
@@ -623,6 +627,26 @@ test("stage prompts show the flow at the start and ask the user for stage input"
     const legacy = { ...state.run.stages.find((item) => item.id === "feature-plan") };
     delete legacy.userInput;
     assert.match(stageUserInput(legacy), /What feature should I build/);
+});
+
+test("repository custom stages keep their retry route and question in a pinned run", () => {
+    const catalog = mergeCatalog([
+        { id: "custom-dev-deploy", title: "Dev deploy", instructions: "Deploy to dev.", completionCriterion: "Dev is up.", userInput: "Which dev env?" },
+        { id: "custom-dev-check", title: "Dev check", instructions: "Check dev.", completionCriterion: "Dev passes.",
+            after: "custom-dev-deploy", retryTargetId: "custom-dev-deploy" },
+    ]);
+    const stages = buildCatalogStages(["custom-dev-check", "custom-dev-deploy"], catalog);
+    let state = startConfiguredRun(null, { id: "repo", name: "Repo", revision: 1, stages },
+        { mission: "Dev rollout", runId: "run-dev", attemptId: "dev-1" });
+    assert.equal(stageUserInput(state.run.stages[0]), "Which dev env?");
+    state = confirmConfiguredDispatch(state, "dev-1");
+    state = completeConfiguredStage(state, { stageId: "custom-dev-deploy", attemptId: "dev-1", evidence: "Deployed build 42 to dev." });
+    state = prepareConfiguredStage(state, "dev-2");
+    state = confirmConfiguredDispatch(state, "dev-2");
+    state = failConfiguredStage(state, { stageId: "custom-dev-check", attemptId: "dev-2", evidence: "Health check returned 500." });
+    assert.equal(state.run.currentStageId, "custom-dev-deploy");
+    assert.throws(() => mergeCatalog([{ title: "Bad", instructions: "x", completionCriterion: "y", retryTargetId: "prod-env-validation" }]),
+        /must retry an earlier stage/);
 });
 
 test("test validation failure routes back to test deployment and preserves attempt history", () => {

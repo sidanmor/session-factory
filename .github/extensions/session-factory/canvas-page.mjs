@@ -477,9 +477,9 @@ function renderFactory(s) {
   const run = s.run;
   const head = '<h1>Session Factory</h1><p class="muted">The full session pipeline, from planning and implementation to deployment and validation. ' +
     'Session Factory runs one stage at a time; the agent tracks its own work for each stage in Current Mission.</p>' +
-    '<p><button class="btn primary" data-open-configurations>Configurations</button></p>';
+    '<p><button class="btn primary" data-start-default>Start default configuration</button> <button class="btn" data-open-configurations>Configurations</button></p>';
   if (!run) {
-    return head + '<p class="muted">No Session Factory run in this session yet. Open Configurations to set up the stages, then Start one.</p>';
+    return head + '<p class="muted">No Session Factory run in this session yet. Start the default configuration, or open Configurations to choose or set up another one.</p>';
   }
   const done = run.stages.filter((stage) => stage.status === 'done').length;
   const pct = run.stages.length ? Math.round((done / run.stages.length) * 100) : 0;
@@ -800,6 +800,8 @@ function handleActivate(target) {
   const askBtn = target.closest('[data-ask]');
   if (askBtn) { ask(askBtn.dataset.ask, askBtn.dataset.askStep, askBtn); return true; }
   if (target.closest('[data-open-configurations]')) { openConfigurations(); return true; }
+  const startDefault = target.closest('[data-start-default]');
+  if (startDefault) { startDefaultConfiguration(startDefault); return true; }
   const gotoScope = target.closest('[data-goto-scope]');
   if (gotoScope) { setScope(gotoScope.dataset.gotoScope); closeDrawer(); paint(); return true; }
   if (target.closest('[data-run-edit]')) { openRunEditor(); return true; }
@@ -851,22 +853,24 @@ function closeModal() {
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
 document.getElementById('modal-close').addEventListener('click', closeModal);
-function openConfigurationEditor(configuration = null, stageCatalog = []) {
+function openConfigurationEditor(configuration = null, stageCatalog = [], sources = null) {
+  const repository = sources?.repository || null;
   const knownIds = new Set(stageCatalog.map((stage) => stage.id));
   const catalogIds = configuration?.stageIds ??
     (configuration?.stages?.every((stage) => knownIds.has(stage.id)) ? configuration.stages.map((stage) => stage.id) : null);
-  if (configuration && !catalogIds) {
+  const editing = configuration?.id && !configuration.builtIn ? configuration : null;
+  if (editing && !catalogIds) {
     openModal('Edit legacy configuration',
       '<p class="muted">This saved configuration uses custom stages. It is preserved in the legacy editor; create a new configuration to use the checkbox stage catalog.</p>' +
       '<label class="setting">Configuration JSON<textarea class="txt" id="config-json" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="config-save">Save configuration</button><button class="btn" id="config-catalog">New catalog configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div></div>');
     document.getElementById('config-json').value = JSON.stringify(configuration, null, 2);
-    document.getElementById('config-catalog').addEventListener('click', () => openConfigurationEditor(null, stageCatalog));
+    document.getElementById('config-catalog').addEventListener('click', () => openConfigurationEditor(null, stageCatalog, sources));
     document.getElementById('config-save').addEventListener('click', async () => {
       const message = document.getElementById('config-msg');
       try {
         const value = JSON.parse(document.getElementById('config-json').value);
-        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save', configuration: value }) });
+        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save', scope: editing.scope, configuration: value }) });
         await openConfigurations();
       } catch (err) {
         message.textContent = err.message;
@@ -877,9 +881,20 @@ function openConfigurationEditor(configuration = null, stageCatalog = []) {
   }
   const selectedIds = new Set(catalogIds || []);
   const catalogById = new Map(stageCatalog.map((stage) => [stage.id, stage]));
-  openModal(configuration ? 'Edit configuration' : 'New session configuration',
-    '<p class="muted">Choose the stages for this workflow. Stages run in catalog order. Prerequisites must also be selected; validation failures follow the displayed retry arrows. Production deployment waits for your approval.</p>' +
-    '<label class="setting">Configuration name<input class="txt" id="config-name" maxlength="60" value="' + esc(configuration?.name || 'New workflow') + '" /></label>' +
+  const scopeField = editing
+    ? '<p class="muted">Saved in ' + (editing.scope === 'repository' ? 'this repository (' + esc(repository?.file || '.github/session-factory.json') + ')' : 'your personal configurations') + '.</p>'
+    : repository
+      ? '<label class="setting">Save to<select id="config-scope"><option value="repository">This repository (' + esc(repository.file) + ')</option><option value="personal">Personal (all repositories)</option></select></label>'
+      : '<p class="muted">Not in a git repository: this configuration is saved to your personal configurations.</p>';
+  const defaultField = repository && (!editing || editing.scope === 'repository')
+    ? '<label class="setting"><span><input type="checkbox" id="config-default"' + (editing && sources?.defaultConfigurationId === editing.id ? ' checked' : '') +
+      ' /> Make this the repository default</span></label>'
+    : '';
+  openModal(editing ? 'Edit configuration' : 'New session configuration',
+    '<p class="muted">Choose the stages for this workflow. Stages run in catalog order. Prerequisites must also be selected; validation failures follow the displayed retry arrows. Production deployment waits for your approval.' +
+    (repository ? ' Add repository-only stages, such as an extra dev or test environment, from Custom stages.' : '') + '</p>' +
+    '<label class="setting">Configuration name<input class="txt" id="config-name" maxlength="60" value="' + esc(editing?.name || (configuration?.builtIn ? 'Copy of ' + configuration.name : 'New workflow')) + '" /></label>' +
+    scopeField + defaultField +
     '<div class="catalog-picker" id="catalog-picker">' + stageCatalog.map((stage) => {
       const requirements = stage.requires.length
         ? '<small>Requires: ' + stage.requires.map((id) => esc(catalogById.get(id)?.title || id)).join(', ') + '</small>'
@@ -889,13 +904,22 @@ function openConfigurationEditor(configuration = null, stageCatalog = []) {
           (catalogById.get(stage.retryTargetId)?.manualApproval ? ' after user approval' : '') + '</small>'
         : '';
       return '<label class="catalog-option"><input type="checkbox" data-stage-check value="' + esc(stage.id) + '"' +
-        (selectedIds.has(stage.id) ? ' checked' : '') + ' /><span><strong>' + esc(stage.title) + '</strong><small>' +
+        (selectedIds.has(stage.id) ? ' checked' : '') + ' /><span><strong>' + esc(stage.title) + '</strong>' +
+        (stage.custom ? '<small>Repository stage</small>' : '') + '<small>' +
         esc(stage.summary || stage.instructions) + '</small>' + requirements + retry +
         (stage.manualApproval ? '<small>Manual gate — never dispatched automatically.</small>' : '') + '</span></label>';
     }).join('') + '</div>' +
     '<div id="catalog-validation" class="msg" role="status" aria-live="polite"></div>' +
     '<h3>Flow preview</h3><div id="catalog-preview" class="card"></div>' +
     '<div class="controls"><div class="line"><button class="btn primary" id="config-save">Save configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div></div>');
+  const scopeSelect = document.getElementById('config-scope');
+  const defaultBox = document.getElementById('config-default');
+  if (scopeSelect && defaultBox) {
+    scopeSelect.addEventListener('change', () => {
+      defaultBox.disabled = scopeSelect.value !== 'repository';
+      if (defaultBox.disabled) defaultBox.checked = false;
+    });
+  }
   const updatePreview = () => {
     const ids = [...document.querySelectorAll('[data-stage-check]:checked')].map((input) => input.value);
     const selected = new Set(ids);
@@ -921,10 +945,18 @@ function openConfigurationEditor(configuration = null, stageCatalog = []) {
     const message = document.getElementById('config-msg');
     try {
       const stageIds = [...document.querySelectorAll('[data-stage-check]:checked')].map((input) => input.value);
+      const scope = editing ? editing.scope : (scopeSelect ? scopeSelect.value : 'personal');
       await api('./configurations', { method: 'POST', body: JSON.stringify({
         action: 'save',
-        configuration: { id: configuration?.id, name: document.getElementById('config-name').value, stageIds },
+        scope,
+        configuration: {
+          id: editing?.id, name: document.getElementById('config-name').value, stageIds,
+          makeDefault: scope === 'repository' && !!defaultBox?.checked,
+        },
       }) });
+      if (editing && scope === 'repository' && defaultBox && !defaultBox.checked && sources?.defaultConfigurationId === editing.id) {
+        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'set-default', id: 'builtin-default' }) });
+      }
       await openConfigurations();
     } catch (err) {
       message.textContent = err.message;
@@ -932,42 +964,88 @@ function openConfigurationEditor(configuration = null, stageCatalog = []) {
     }
   });
 }
+function configurationCard(configuration, sources) {
+  const isDefault = configuration.id === sources.defaultConfigurationId;
+  const canDefault = !!sources.repository && !isDefault && !configuration.error &&
+    (configuration.builtIn || configuration.scope === 'repository');
+  const buttons = (configuration.error ? '' : '<button class="btn primary" data-config-start="' + esc(configuration.id) + '">Start</button> ') +
+    (configuration.builtIn
+      ? '<button class="btn" data-config-copy="' + esc(configuration.id) + '">Copy</button> '
+      : '<button class="btn" data-config-edit="' + esc(configuration.id) + '">Edit</button> ') +
+    (canDefault ? '<button class="btn" data-config-default="' + esc(configuration.id) + '">Set as default</button> ' : '') +
+    (configuration.builtIn ? '' : '<button class="btn danger" data-config-delete="' + esc(configuration.id) + '" data-config-scope="' + esc(configuration.scope) + '">Delete</button>');
+  return '<div class="tpl"><div class="thead"><strong>' + esc(configuration.name) + (isDefault ? ' <span class="badge active">default</span>' : '') +
+    '</strong><span>' + buttons + '</span></div>' +
+    (configuration.error
+      ? '<div class="msg err">Cannot start: ' + esc(configuration.error) + '</div>'
+      : '<div class="detail">Revision ' + configuration.revision + ' · ' + configuration.stages.length + ' stages: ' +
+        configuration.stages.map((stage) => esc(stage.title)).join(' → ') + '</div>' +
+        '<details><summary class="detail">Preview flow graph</summary>' + configuredGraph(configuration.stages) + '</details>') +
+    '</div>';
+}
+async function startConfiguration(id) {
+  const result = await api('./run', { method: 'POST', body: JSON.stringify({ action: 'start', configurationId: id }) });
+  lastState = { ...result, settings: lastState?.settings };
+  last = ''; setScope('factory'); paint(); closeModal();
+}
+async function startDefaultConfiguration(button) {
+  if (button) button.disabled = true;
+  try {
+    const { defaultConfigurationId } = await api('./configurations');
+    await startConfiguration(defaultConfigurationId);
+  } catch (err) {
+    openModal('Start default configuration', '<p class="msg err">' + esc(err.message) + '</p>');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
 async function openConfigurations() {
   openModal('Session configurations', '<p class="muted">Loading configurations…</p>');
   try {
-    const { configurations, stageCatalog = [] } = await api('./configurations');
+    const sources = await api('./configurations');
+    const { configurations, stageCatalog = [], repository } = sources;
+    const group = (title, items, empty) => '<h3>' + title + '</h3>' +
+      (items.length ? items.map((item) => configurationCard(item, sources)).join('') : '<p class="muted">' + empty + '</p>');
     modalBody.innerHTML =
       '<p class="muted">Start a pinned, ordered workflow in this session. The agent completes one stage at a time; you can edit the flow while it runs.</p>' +
+      (repository
+        ? '<div class="notice">Repository configurations are saved in <code>' + esc(repository.file) + '</code>' +
+          (repository.exists ? '' : ' (created when you first save)') + '. Commit it to share them with everyone working in this repository.</div>'
+        : '<div class="notice">This session is not in a git repository, so only personal configurations are available.</div>') +
       '<div class="controls"><div class="line">' +
-      '<button class="btn primary" id="config-new">New configuration</button></div></div>' +
-      (configurations.length ? configurations.map((configuration) =>
-        '<div class="tpl"><div class="thead"><strong>' + esc(configuration.name) + '</strong><span>' +
-        '<button class="btn primary" data-config-start="' + esc(configuration.id) + '">Start</button> ' +
-        '<button class="btn" data-config-edit="' + esc(configuration.id) + '">Edit</button> ' +
-        '<button class="btn danger" data-config-delete="' + esc(configuration.id) + '">Delete</button></span></div>' +
-        '<div class="detail">Revision ' + configuration.revision + ' · ' + configuration.stages.length + ' stages: ' +
-        configuration.stages.map((stage) => esc(stage.title)).join(' → ') + '</div>' +
-        '<details><summary class="detail">Preview flow graph</summary>' + configuredGraph(configuration.stages) + '</details></div>').join('')
-        : '<p class="muted">No configurations yet. Create one to define the stages the session should run.</p>') +
+      '<button class="btn primary" id="config-new">New configuration</button>' +
+      (repository ? '<button class="btn" id="config-stages">Custom stages (' + (repository.customStages?.length || 0) + ')</button>' : '') +
+      '</div></div>' +
+      group('Built-in', configurations.filter((item) => item.builtIn), '') +
+      (repository ? group('This repository', configurations.filter((item) => item.scope === 'repository'),
+        'No repository configurations yet. Create one, or copy the Default flow, to save it in ' + esc(repository.file) + '.') : '') +
+      group('Personal', configurations.filter((item) => item.scope === 'personal'), 'No personal configurations.') +
       '<div class="msg" id="config-list-msg" aria-live="polite"></div>';
     modalBody.onclick = async (event) => {
       const start = event.target.closest('[data-config-start]');
       const edit = event.target.closest('[data-config-edit]');
+      const copy = event.target.closest('[data-config-copy]');
+      const makeDefault = event.target.closest('[data-config-default]');
       const remove = event.target.closest('[data-config-delete]');
       try {
         if (start) {
-          const result = await api('./run', { method: 'POST', body: JSON.stringify({
-            action: 'start', configurationId: start.dataset.configStart,
-          }) });
-          lastState = { ...result, settings: lastState?.settings };
-          last = ''; setScope('factory'); paint(); closeModal();
+          await startConfiguration(start.dataset.configStart);
         } else if (edit) {
-          openConfigurationEditor(configurations.find((item) => item.id === edit.dataset.configEdit), stageCatalog);
+          openConfigurationEditor(configurations.find((item) => item.id === edit.dataset.configEdit), stageCatalog, sources);
+        } else if (copy) {
+          openConfigurationEditor(configurations.find((item) => item.id === copy.dataset.configCopy), stageCatalog, sources);
+        } else if (makeDefault) {
+          await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'set-default', id: makeDefault.dataset.configDefault }) });
+          await openConfigurations();
         } else if (remove) {
-          await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'delete', id: remove.dataset.configDelete }) });
+          await api('./configurations', { method: 'POST', body: JSON.stringify({
+            action: 'delete', id: remove.dataset.configDelete, scope: remove.dataset.configScope,
+          }) });
           await openConfigurations();
         } else if (event.target.id === 'config-new') {
-          openConfigurationEditor(null, stageCatalog);
+          openConfigurationEditor(null, stageCatalog, sources);
+        } else if (event.target.id === 'config-stages') {
+          openCustomStages(sources);
         }
       } catch (err) {
         const message = document.getElementById('config-list-msg');
@@ -977,6 +1055,63 @@ async function openConfigurations() {
   } catch (err) {
     modalBody.innerHTML = '<p class="msg err">' + esc(err.message) + '</p>';
   }
+}
+function openCustomStages(sources, editingStage = null) {
+  const custom = sources.repository?.customStages || [];
+  const catalog = sources.stageCatalog || [];
+  const options = (selected, includeEmpty) => (includeEmpty ? '<option value="">' + includeEmpty + '</option>' : '') +
+    catalog.filter((stage) => stage.id !== editingStage?.id).map((stage) =>
+      '<option value="' + esc(stage.id) + '"' + (stage.id === selected ? ' selected' : '') + '>' + esc(stage.title) + '</option>').join('');
+  openModal('Custom stages',
+    '<p class="muted">Repository-only stages, saved in <code>' + esc(sources.repository.file) + '</code>. They appear as checkboxes in every configuration of this repository, ' +
+    'placed right after the stage you choose. Use them for steps this repository needs, such as an extra dev or test environment.</p>' +
+    (custom.length ? custom.map((stage) =>
+      '<div class="tpl"><div class="thead"><strong>' + esc(stage.title) + '</strong><span>' +
+      '<button class="btn" data-stage-edit="' + esc(stage.id) + '">Edit</button> ' +
+      '<button class="btn danger" data-stage-delete="' + esc(stage.id) + '">Delete</button></span></div>' +
+      '<div class="detail">After: ' + esc(catalog.find((item) => item.id === stage.after)?.title || 'the start') +
+      (stage.retryTargetId ? ' · ↶ On failure: return to ' + esc(catalog.find((item) => item.id === stage.retryTargetId)?.title || stage.retryTargetId) : '') +
+      (stage.userInput ? ' · asks you: ' + esc(stage.userInput) : '') + '</div></div>').join('')
+      : '<p class="muted">No custom stages yet.</p>') +
+    '<h3>' + (editingStage ? 'Edit ' + esc(editingStage.title) : 'Add a stage') + '</h3>' +
+    '<label class="setting">Title<input class="txt" id="stage-title" maxlength="120" value="' + esc(editingStage?.title || '') + '" placeholder="Dev env deployment" /></label>' +
+    '<label class="setting">Instructions for the agent<textarea class="txt" id="stage-instructions" maxlength="4000">' + esc(editingStage?.instructions || '') + '</textarea></label>' +
+    '<label class="setting">Completion criterion<textarea class="txt" id="stage-criterion" maxlength="1000">' + esc(editingStage?.completionCriterion || '') + '</textarea></label>' +
+    '<label class="setting">Place after<select id="stage-after">' + options(editingStage ? editingStage.after : 'automated-checks', 'At the start') + '</select></label>' +
+    '<label class="setting">On failure, return to<select id="stage-retry">' + options(editingStage?.retryTargetId, 'No retry route') + '</select></label>' +
+    '<label class="setting">Question to ask you first (optional)<input class="txt" id="stage-input" maxlength="500" value="' + esc(editingStage?.userInput || '') + '" /></label>' +
+    '<div class="controls"><div class="line"><button class="btn primary" id="stage-save">' + (editingStage ? 'Save stage' : 'Add stage') + '</button>' +
+    (editingStage ? '<button class="btn" id="stage-cancel">Cancel edit</button>' : '') +
+    '<button class="btn" id="stage-back">Back to configurations</button><span class="msg" id="stage-msg" aria-live="polite"></span></div></div>');
+  const fail = (err) => { const m = document.getElementById('stage-msg'); m.textContent = err.message; m.className = 'msg err'; };
+  const reload = async (nextEditing = null) => {
+    const fresh = await api('./configurations');
+    openCustomStages(fresh, nextEditing ? (fresh.repository?.customStages || []).find((stage) => stage.id === nextEditing) : null);
+  };
+  modalBody.onclick = async (event) => {
+    const editBtn = event.target.closest('[data-stage-edit]');
+    const deleteBtn = event.target.closest('[data-stage-delete]');
+    try {
+      if (editBtn) await reload(editBtn.dataset.stageEdit);
+      else if (deleteBtn) {
+        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'delete-stage', id: deleteBtn.dataset.stageDelete }) });
+        await reload();
+      } else if (event.target.id === 'stage-cancel') await reload();
+      else if (event.target.id === 'stage-back') await openConfigurations();
+      else if (event.target.id === 'stage-save') {
+        await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save-stage', stage: {
+          id: editingStage?.id,
+          title: document.getElementById('stage-title').value,
+          instructions: document.getElementById('stage-instructions').value,
+          completionCriterion: document.getElementById('stage-criterion').value,
+          after: document.getElementById('stage-after').value || null,
+          retryTargetId: document.getElementById('stage-retry').value || null,
+          userInput: document.getElementById('stage-input').value,
+        } }) });
+        await reload();
+      }
+    } catch (err) { fail(err); }
+  };
 }
 async function openRunEditor() {
   try {

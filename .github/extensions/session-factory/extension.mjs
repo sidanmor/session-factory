@@ -76,7 +76,16 @@ import { SCOPES, VIEWS, loadSettings, saveSettings } from "./settings.mjs";
 import { renderPage } from "./canvas-page.mjs";
 import { extractActivity, hasActivity } from "./activity.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
-import { deleteConfiguration, findConfiguration, listConfigurations, listStageCatalog, saveConfiguration } from "./configurations.mjs";
+import {
+    deleteConfiguration,
+    deleteCustomStage,
+    findConfiguration,
+    findRepoRoot,
+    listConfigurationSources,
+    saveConfiguration,
+    saveCustomStage,
+    setDefaultConfiguration,
+} from "./configurations.mjs";
 import { exportFlow } from "./export.mjs";
 import { scanSessions } from "./dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
@@ -99,6 +108,7 @@ const ASK_ACTIONS = {
 
 let session; // assigned once joinSession resolves
 const servers = new Map(); // canvas instanceId -> { server, url }
+let lastWorkingDirectory = null; // session working directory reported by the canvas host
 let activeRunMessageId = null;
 let lastRootAssistantMessageId = null;
 let autopilotStopped = false;
@@ -570,9 +580,10 @@ function readJsonBody(req, limit = 4096) {
     });
 }
 
-async function startServer(getSession) {
+async function startServer(getSession, getWorkingDirectory = () => null) {
     // Writes need this per-server token, which only the served page knows.
     const token = randomBytes(16).toString("hex");
+    const getRepoRoot = () => findRepoRoot(getWorkingDirectory());
     const server = createServer(async (req, res) => {
         const sendJson = (status, value) => {
             res.statusCode = status;
@@ -650,14 +661,25 @@ async function startServer(getSession) {
                 return sendJson(400, { error: "Unsupported template action." });
             }
             if (url.pathname === "/configurations") {
-                if (req.method === "GET") {
-                    return sendJson(200, { configurations: await listConfigurations(), stageCatalog: listStageCatalog() });
-                }
-                if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
-                const body = await readJsonBody(req, 180000);
+                const options = { repoRoot: await getRepoRoot() };
                 try {
-                    if (body.action === "save") return sendJson(200, { configuration: await saveConfiguration(body.configuration) });
-                    if (body.action === "delete") return sendJson(200, { deleted: await deleteConfiguration(String(body.id ?? "")) });
+                    if (req.method === "GET") return sendJson(200, await listConfigurationSources(options));
+                    if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
+                    const body = await readJsonBody(req, 180000);
+                    const scope = body.scope === "repository" ? "repository" : "personal";
+                    if (body.action === "save") {
+                        return sendJson(200, { configuration: await saveConfiguration(body.configuration, { ...options, scope }) });
+                    }
+                    if (body.action === "delete") {
+                        return sendJson(200, { deleted: await deleteConfiguration(String(body.id ?? ""), { ...options, scope }) });
+                    }
+                    if (body.action === "set-default") {
+                        return sendJson(200, { defaultConfigurationId: await setDefaultConfiguration(String(body.id ?? ""), options) });
+                    }
+                    if (body.action === "save-stage") return sendJson(200, { stage: await saveCustomStage(body.stage, options) });
+                    if (body.action === "delete-stage") {
+                        return sendJson(200, { deleted: await deleteCustomStage(String(body.id ?? ""), options) });
+                    }
                 } catch (err) {
                     return sendJson(400, { error: err.message });
                 }
@@ -673,7 +695,7 @@ async function startServer(getSession) {
                 let dispatchAttemptId;
                 try {
                     if (body.action === "start") {
-                        const configuration = await findConfiguration(String(body.configurationId ?? ""));
+                        const configuration = await findConfiguration(String(body.configurationId ?? ""), { repoRoot: await getRepoRoot() });
                         if (!configuration) return sendJson(400, { error: "Unknown configuration." });
                         dispatchAttemptId = randomUUID();
                         next = await withState(ws, (cur) => startConfiguredRun(cur, configuration, {
@@ -708,7 +730,7 @@ async function startServer(getSession) {
                             stages: run.stages.map(({ id, title, instructions, completionCriterion }) => ({
                                 id, title, instructions, completionCriterion,
                             })),
-                        });
+                        }, { repoRoot: await getRepoRoot() });
                         return sendJson(200, { configuration });
                     } else {
                         return sendJson(400, { error: "Unsupported run action." });
@@ -849,10 +871,15 @@ session = await joinSession({
                 return { ...action, handler };
             }),
             open: async (ctx) => {
+                const workingDirectory = ctx.workingDirectory ?? ctx.session?.workingDirectory;
+                if (workingDirectory) lastWorkingDirectory = workingDirectory;
                 let entry = servers.get(ctx.instanceId);
                 if (!entry) {
                     const live = ctx.session;
-                    entry = await startServer(() => (workspaceOrNull(live) ? live : session));
+                    entry = await startServer(
+                        () => (workspaceOrNull(live) ? live : session),
+                        () => workingDirectory ?? lastWorkingDirectory,
+                    );
                     servers.set(ctx.instanceId, entry);
                 }
                 return { title: declaration.displayName, url: entry.url };

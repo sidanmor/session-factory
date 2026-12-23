@@ -15,7 +15,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, default view and default flow). |
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events. |
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
-| `.github/extensions/session-factory/configurations.mjs` | User-owned stage configurations for managed session runs. |
+| `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
 | `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
 | `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
@@ -100,9 +100,8 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   their ordered flow graph. The catalog contains Feature plan, Plan review, Implementation,
   Implementation review, Build & automated checks, Test env deployment, Test env validation,
   Production approval, Prod env deployment, and Prod env validation. Prerequisites must be selected;
-  saved custom-stage configurations remain available in the legacy editor. Configurations are
-  saved globally in `$COPILOT_HOME/extensions/session-factory/artifacts/configurations.json`.
-  Starting one pins its revision into this session's flow state; later edits to the saved
+  saved custom-stage configurations remain available in the legacy editor. Starting one pins its
+  revision into this session's flow state; later edits to the saved
   configuration affect future runs only. Session Factory sends one stage at a time through the
   joined session and advances only after `mission_flow_complete_configured_stage` receives the
   matching stage/attempt IDs and evidence. When a run starts, the agent first shows the whole flow
@@ -115,6 +114,35 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   and every production retry needs approval again. *Record rollback* records evidence of a rollback
   the user has already completed; it does not execute deployment or rollback commands. The agent can
   propose a flow change, but it does not take effect until the user approves it in the canvas.
+- **Per-repository configurations and the default.** *Configurations* groups configurations as
+  **Built-in**, **This repository** and **Personal**. Repository configurations are saved in the
+  repository's `.github/session-factory.json`; commit it to share them. The repository is found
+  from the session's working directory. Personal configurations are saved in
+  `$COPILOT_HOME/extensions/session-factory/artifacts/configurations.json` and are available in
+  every repository. The built-in **Default flow** (every catalog stage) is the default until you
+  *Set as default* a repository configuration; *Start default configuration* in the Session
+  Factory view starts whichever is the default. *Custom stages* adds repository-only stages, such
+  as an extra dev or test environment, placed right after a chosen stage, with an optional retry
+  route to an earlier stage and an optional question the agent asks you first. They appear as
+  checkboxes in that repository's configurations. The file stores configurations as stage IDs:
+
+  ```json
+  {
+    "version": 1,
+    "defaultConfigurationId": "config-…",
+    "customStages": [
+      { "id": "custom-dev-env-deployment", "title": "Dev env deployment", "after": "automated-checks",
+        "instructions": "…", "completionCriterion": "…", "userInput": "Which dev environment?" }
+    ],
+    "configurations": [
+      { "id": "config-…", "name": "Release", "revision": 1,
+        "stageIds": ["feature-plan", "implementation", "custom-dev-env-deployment"] }
+    ]
+  }
+  ```
+
+  A repository configuration that references a missing stage is listed with the error and cannot
+  start until it is fixed.
 - **Live flow edits.** During a run, *Edit flow* allows changes to the active and future stages.
   Completed stages and their evidence are immutable. Changes create a run revision and apply to
   the next stage attempt; an already-sent attempt retains its original instruction snapshot.
@@ -187,7 +215,7 @@ After editing extension files, run `extensions_reload` in Copilot and check
   advance on a matching attempt ID plus non-empty evidence, but that evidence is agent-reported,
   not independently verified by the extension.
 - **No hidden planner.** Session Factory does not invent configured workflows: their stages come
-  from the user's saved configuration. Normal manual plan steps are written by the session's
+  from the selected saved, repository or built-in configuration. Normal manual plan steps are written by the session's
   agent during a turn. Configured stages use ordinary prompts sent through the joined session,
   not a separate background model.
 - **Draft follow-up.** In automatic mode the extension may send at most one `[Session Factory]`
