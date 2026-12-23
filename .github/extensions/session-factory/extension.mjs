@@ -37,6 +37,7 @@ import {
     contextReminder,
     approveConfiguredStage,
     completeConfiguredStage,
+    configuredStagePrompt,
     confirmConfiguredDispatch,
     createDraft,
     editConfiguredRun,
@@ -411,23 +412,8 @@ async function autoOpenCanvas(s) {
     }
 }
 
-function configuredStagePrompt(run, stage) {
-    const snapshot = stage.dispatchSnapshot ?? stage;
-    const retryTarget = run.stages.find((item) => item.id === stage.retryTargetId);
-    return [
-        `${RUN_PREFIX} ${run.configurationName}, flow revision ${run.revision}.`,
-        `Stage ID: ${stage.id}`,
-        `Attempt ID: ${stage.attemptId}`,
-        `Stage: ${snapshot.title}`,
-        `Instructions: ${snapshot.instructions}`,
-        `Completion criterion: ${snapshot.completionCriterion}`,
-        "Carry out only this stage. If its completion criterion is met, call mission_flow_complete_configured_stage with the exact stageId and attemptId above and concrete evidence.",
-        retryTarget
-            ? `If this stage fails its criterion, call mission_flow_fail_configured_stage with the exact stageId and attemptId above and concrete evidence. Session Factory will route the retry to ${retryTarget.title}.`
-            : "If this stage fails its criterion, call mission_flow_fail_configured_stage with the exact stageId and attemptId above and concrete evidence. The run will pause for review.",
-        "Do not start another stage yourself; Session Factory owns the transitions.",
-        "If the flow should change, call mission_flow_suggest_configured_run_edit with the full ordered stages and stable IDs. The suggestion will not take effect unless the user approves it.",
-    ].join("\n");
+function stagePromptFor(state, stage) {
+    return configuredStagePrompt(state.run, stage, { prefix: RUN_PREFIX, mission: state.mission });
 }
 
 async function dispatchConfiguredStage(s, attemptId = randomUUID(), { alreadyPrepared = false } = {}) {
@@ -445,7 +431,7 @@ async function dispatchConfiguredStage(s, attemptId = randomUUID(), { alreadyPre
         if (!run || run.status !== "running" || !stage || stage.attemptId !== attemptId || stage.dispatchState !== "sending") return;
         const target = session && session.sessionId === s.sessionId ? session : s;
         activeRunMessageId = null;
-        activeRunMessageId = await target.send({ prompt: configuredStagePrompt(run, stage) });
+        activeRunMessageId = await target.send({ prompt: stagePromptFor(prepared, stage) });
         runDispatchPending = false;
         await withState(ws, (cur) => confirmConfiguredDispatch(cur, attemptId));
     } catch (err) {

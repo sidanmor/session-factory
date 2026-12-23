@@ -61,7 +61,10 @@ and call `mission_flow_complete_configured_stage` with the exact IDs and evidenc
 prompt. Do not edit the checklist with `mission_flow_set_plan` or `mission_flow_update_step`, and
 do not start the next stage yourself. If the flow needs to change, use
 `mission_flow_suggest_configured_run_edit`; it remains a proposal until the user approves it in
-Session Flow. If a stage cannot meet its criterion, call `mission_flow_fail_configured_stage` with
+Session Flow. When the stage prompt says the run is starting, first show the user the listed flow
+in chat. When it says the stage needs user input, ask that question with `ask_user` (unless the
+conversation already answers it) and use the answer; never invent it, and do not fail a stage just
+because input was missing. If a stage cannot meet its criterion, call `mission_flow_fail_configured_stage` with
 the exact stage/attempt IDs and concrete failure evidence; Session Factory will follow the
 configured retry route or pause for the user. For catalog flows, respect the selected prerequisite
 order. Production approval is a manual gate: never proceed to production deployment before the user

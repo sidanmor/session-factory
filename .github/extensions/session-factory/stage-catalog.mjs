@@ -6,6 +6,7 @@ export const STAGE_CATALOG = Object.freeze([
         instructions: "Define the requested behavior, constraints, implementation approach, and acceptance checks.",
         completionCriterion: "The plan covers the requested scope, key risks, and verifiable acceptance checks.",
         requires: [],
+        userInput: "What feature should I build? Describe the desired behavior, any constraints, and how you will judge that it is done.",
     },
     {
         id: "plan-review",
@@ -49,6 +50,7 @@ export const STAGE_CATALOG = Object.freeze([
         instructions: "Deploy the reviewed change to the configured test environment using its authorized deployment workflow.",
         completionCriterion: "The test deployment completes and the deployed version is identified.",
         requires: ["automated-checks"],
+        userInput: "Which test environment should I deploy to, and how (pipeline, command, or workflow)?",
     },
     {
         id: "test-env-validation",
@@ -76,6 +78,7 @@ export const STAGE_CATALOG = Object.freeze([
         completionCriterion: "The production deployment completes and the deployed version is identified.",
         requires: ["production-approval"],
         retryTargetId: "production-approval",
+        userInput: "Which production deployment workflow should I use (pipeline, command, or release process)?",
     },
     {
         id: "prod-env-validation",

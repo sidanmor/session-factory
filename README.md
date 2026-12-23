@@ -101,7 +101,10 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   Starting one pins its revision into this session's flow state; later edits to the saved
   configuration affect future runs only. Session Factory sends one stage at a time through the
   joined session and advances only after `mission_flow_complete_configured_stage` receives the
-  matching stage/attempt IDs and evidence. A failed stage with a retry route returns to its
+  matching stage/attempt IDs and evidence. When a run starts, the agent first shows the whole flow
+  in chat. Stages that need your input ask for it in chat with `ask_user` instead of guessing:
+  Feature plan asks what feature to build, and the test and production deployment stages ask which
+  environment and deployment workflow to use. A failed stage with a retry route returns to its
   configured earlier stage: Plan review → Feature plan; Implementation review and automated checks
   → Implementation; Test env validation → Test env deployment; production deployment or validation
   → Production approval. Production deployment is never dispatched before explicit user approval,

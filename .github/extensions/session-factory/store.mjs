@@ -171,6 +171,7 @@ function normalizeRunStages(stages) {
                 requires: [...catalog.requires],
                 retryTargetId: catalog.retryTargetId ?? null,
                 manualApproval: !!catalog.manualApproval,
+                userInput: catalog.userInput ?? null,
             } : {}),
         };
     });
@@ -275,6 +276,59 @@ export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOSt
     state.run.updatedAt = now;
     state.updatedAt = now;
     return state;
+}
+
+/** Question a stage needs the user to answer; pinned runs fall back to the catalog. */
+export function stageUserInput(stage) {
+    if (!stage) return null;
+    if (typeof stage.userInput === "string" && stage.userInput) return stage.userInput;
+    return getCatalogStage(stage.catalogId ?? stage.id)?.userInput ?? null;
+}
+
+/** The message Session Factory sends to the agent for one stage attempt. */
+export function configuredStagePrompt(run, stage, { prefix = "[Session Factory run]", mission = "" } = {}) {
+    const snapshot = stage.dispatchSnapshot ?? stage;
+    const retryTarget = run.stages.find((item) => item.id === stage.retryTargetId);
+    const question = stageUserInput(stage);
+    const lines = [
+        `${prefix} ${run.configurationName}, flow revision ${run.revision}.`,
+        ...(mission && mission !== run.configurationName ? [`Run mission: ${mission}`] : []),
+        `Stage ID: ${stage.id}`,
+        `Attempt ID: ${stage.attemptId}`,
+        `Stage: ${snapshot.title}`,
+        `Instructions: ${snapshot.instructions}`,
+        `Completion criterion: ${snapshot.completionCriterion}`,
+    ];
+    if (!run.stages.some((item) => item.status === "done")) {
+        const flow = run.stages.map((item, index) => {
+            const target = run.stages.find((other) => other.id === item.retryTargetId);
+            const notes = [
+                item.manualApproval ? "waits for user approval" : "",
+                target ? `on failure returns to ${target.title}` : "",
+            ].filter(Boolean).join("; ");
+            return `  ${index + 1}. ${item.title}${notes ? ` (${notes})` : ""}`;
+        });
+        lines.push(
+            "This run is starting. Before working, show the user the whole flow in chat as a short numbered list:",
+            ...flow,
+        );
+    }
+    if (question) {
+        lines.push(
+            `This stage needs input from the user. Unless the conversation already answers it, ask the user with the ask_user tool before doing anything else: "${question}"`,
+            "Use their answer to carry out this stage. Do not invent the answer, and do not fail the stage only because the input was missing.",
+        );
+    }
+    lines.push(
+        "If you need any other information only the user can provide, ask with the ask_user tool rather than guessing. Do not end your turn to wait for an answer.",
+        "Carry out only this stage. If its completion criterion is met, call mission_flow_complete_configured_stage with the exact stageId and attemptId above and concrete evidence.",
+        retryTarget
+            ? `If this stage fails its criterion, call mission_flow_fail_configured_stage with the exact stageId and attemptId above and concrete evidence. Session Factory will route the retry to ${retryTarget.title}.`
+            : "If this stage fails its criterion, call mission_flow_fail_configured_stage with the exact stageId and attemptId above and concrete evidence. The run will pause for review.",
+        "Do not start another stage yourself; Session Factory owns the transitions.",
+        "If the flow should change, call mission_flow_suggest_configured_run_edit with the full ordered stages and stable IDs. The suggestion will not take effect unless the user approves it.",
+    );
+    return lines.join("\n");
 }
 
 export function confirmConfiguredDispatch(prev, attemptId, now = new Date().toISOString()) {

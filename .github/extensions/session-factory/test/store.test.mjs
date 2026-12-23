@@ -10,6 +10,7 @@ import {
     STALL_TURNS,
     approveConfiguredStage,
     completeConfiguredStage,
+    configuredStagePrompt,
     carryLinks,
     childIds,
     confirmConfiguredDispatch,
@@ -35,6 +36,7 @@ import {
     requestConfiguredRunRestart,
     settleConfiguredRunTurn,
     shouldProcessSessionIdle,
+    stageUserInput,
     saveState,
     setBlocker,
     setParent,
@@ -594,6 +596,28 @@ test("catalog selection enforces prerequisites and preserves catalog retry route
     assert.deepEqual(stages.map((stage) => stage.id), ["feature-plan", "plan-review", "implementation"]);
     assert.equal(stages.find((stage) => stage.id === "plan-review").retryTargetId, "feature-plan");
     assert.equal(STAGE_CATALOG.find((stage) => stage.id === "production-approval").manualApproval, true);
+});
+
+test("stage prompts show the flow at the start and ask the user for stage input", () => {
+    let state = catalogRunAt("feature-plan");
+    let stage = state.run.stages.find((item) => item.id === "feature-plan");
+    let prompt = configuredStagePrompt(state.run, stage, { mission: "Release feature" });
+    assert.match(prompt, /show the user the whole flow/);
+    assert.match(prompt, /1\. Feature plan/);
+    assert.match(prompt, /2\. Plan review \(on failure returns to Feature plan\)/);
+    assert.match(prompt, /8\. Production approval \(waits for user approval\)/);
+    assert.match(prompt, /ask_user tool before doing anything else: "What feature should I build\?/);
+    assert.match(prompt, /Run mission: Release feature/);
+
+    state = catalogRunAt("plan-review");
+    stage = state.run.stages.find((item) => item.id === "plan-review");
+    prompt = configuredStagePrompt(state.run, stage);
+    assert.doesNotMatch(prompt, /show the user the whole flow/);
+    assert.doesNotMatch(prompt, /This stage needs input from the user/);
+
+    const legacy = { ...state.run.stages.find((item) => item.id === "feature-plan") };
+    delete legacy.userInput;
+    assert.match(stageUserInput(legacy), /What feature should I build/);
 });
 
 test("test validation failure routes back to test deployment and preserves attempt history", () => {
