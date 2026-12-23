@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
-import { buildCatalogStages, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
+import { buildCatalogStages, isRemovedStageId, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
 
 const MAX_CONFIGURATIONS = 50;
 const MAX_STAGES = 30;
@@ -44,20 +44,21 @@ function cleanInstructions(value, label, max) {
 export function normalizeConfiguration(input, existing = null, catalog = STAGE_CATALOG) {
     const name = cleanText(input?.name, "Configuration name", 60);
     const known = new Set(catalog.map((stage) => stage.id));
+    const inputStages = Array.isArray(input?.stages) ? input.stages.filter((stage) => !isRemovedStageId(stage?.id)) : input?.stages;
     const stageIds = Array.isArray(input?.stageIds)
         ? input.stageIds
-        : (Array.isArray(input?.stages) && input.stages.every((stage) => known.has(stage?.id))
-            ? input.stages.map((stage) => stage.id)
+        : (Array.isArray(inputStages) && inputStages.every((stage) => known.has(stage?.id))
+            ? inputStages.map((stage) => stage.id)
             : null);
     let stages;
     if (stageIds) {
         stages = buildCatalogStages(stageIds, catalog);
     } else {
-        if (!Array.isArray(input?.stages) || input.stages.length === 0 || input.stages.length > MAX_STAGES) {
+        if (!Array.isArray(inputStages) || inputStages.length === 0 || inputStages.length > MAX_STAGES) {
             throw userError(`A configuration must have between 1 and ${MAX_STAGES} stages.`);
         }
         const ids = new Set();
-        stages = input.stages.map((stage) => {
+        stages = inputStages.map((stage) => {
             const id = String(stage?.id ?? randomUUID());
             if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw userError("Stage IDs must be unique and contain only letters, numbers, _ or -.");
             ids.add(id);
@@ -105,11 +106,24 @@ export async function loadConfigurations(file = configurationsFilePath()) {
     try {
         const parsed = JSON.parse(await readFile(file, "utf-8"));
         if (!Array.isArray(parsed)) throw new Error("Configuration file must contain an array.");
-        return parsed;
+        return parsed.map(withoutRemovedStages);
     } catch (err) {
         if (err?.code === "ENOENT") return [];
         throw err;
     }
+}
+
+/** Saved before a built-in stage was removed: drop it so the configuration still starts. */
+function withoutRemovedStages(config) {
+    if (!config || typeof config !== "object") return config;
+    const next = { ...config };
+    if (Array.isArray(config.stageIds)) next.stageIds = config.stageIds.filter((id) => !isRemovedStageId(id));
+    if (Array.isArray(config.stages)) {
+        next.stages = config.stages
+            .filter((stage) => !isRemovedStageId(stage?.id))
+            .map((stage) => (isRemovedStageId(stage?.retryTargetId) ? { ...stage, retryTargetId: null } : stage));
+    }
+    return next;
 }
 
 async function writeJson(file, value) {

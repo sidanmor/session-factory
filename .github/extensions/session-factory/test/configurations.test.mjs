@@ -99,7 +99,7 @@ test("catalog configurations save selected stages in order and reject missing pr
         assert.deepEqual(saved.stageIds, ["feature-plan", "plan-review", "implementation"]);
         assert.deepEqual(saved.stages.map((stage) => stage.id), saved.stageIds);
         assert.equal(saved.stages.find((stage) => stage.id === "plan-review").retryTargetId, "feature-plan");
-        assert.ok(catalog.some((stage) => stage.id === "production-approval" && stage.manualApproval));
+        assert.ok(!catalog.some((stage) => stage.id === "production-approval" || stage.manualApproval));
         await assert.rejects(saveConfiguration({
             name: "Invalid workflow",
             stageIds: ["test-env-validation"],

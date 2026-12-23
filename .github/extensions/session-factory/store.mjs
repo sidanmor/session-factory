@@ -4,7 +4,7 @@
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { getCatalogStage } from "./stage-catalog.mjs";
+import { getCatalogStage, isRemovedStageId } from "./stage-catalog.mjs";
 
 export const STATE_VERSION = 1;
 export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"];
@@ -142,7 +142,7 @@ function normalizeRunStages(stages) {
         throw new MissionFlowError(`A configured flow must have between 1 and ${MAX_RUN_STAGES} stages.`);
     }
     const ids = new Set();
-    const normalized = stages.map((raw) => {
+    const normalized = stages.filter((raw) => !isRemovedStageId(raw?.id)).map((raw) => {
         const id = String(raw?.id ?? "");
         const title = oneLine(raw?.title, 120);
         const instructions = String(raw?.instructions ?? "").trim();
@@ -159,7 +159,7 @@ function normalizeRunStages(stages) {
         const custom = {};
         if (!catalog) {
             if (raw?.summary) custom.summary = oneLine(raw.summary, 200);
-            if (raw?.retryTargetId) custom.retryTargetId = String(raw.retryTargetId);
+            if (raw?.retryTargetId && !isRemovedStageId(raw.retryTargetId)) custom.retryTargetId = String(raw.retryTargetId);
             if (typeof raw?.userInput === "string" && raw.userInput.trim()) custom.userInput = raw.userInput.trim().slice(0, 500);
             if (Array.isArray(raw?.requires) && raw.requires.length) custom.requires = raw.requires.map(String);
             if (raw?.manualApproval === true) custom.manualApproval = true;

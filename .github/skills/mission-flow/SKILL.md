@@ -69,8 +69,8 @@ conversation already answers it) and use the answer; never invent it, and do not
 because input was missing. If a stage cannot meet its criterion, call `mission_flow_fail_configured_stage` with
 the exact stage/attempt IDs and concrete failure evidence; Session Factory will follow the
 configured retry route or pause for the user. For catalog flows, respect the selected prerequisite
-order. Production approval is a manual gate: never proceed to production deployment before the user
-approves it. A rollback action records evidence of a rollback the user has already completed; it
+order. A stage marked as an approval gate is manual: never proceed past it before the user approves
+it. A rollback action records evidence of a rollback the user has already completed; it
 does not execute a rollback. Normal manual mission flows continue to follow the rules below.
 
 ## Every turn

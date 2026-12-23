@@ -62,21 +62,12 @@ export const STAGE_CATALOG = Object.freeze([
         retryTargetId: "implementation",
     },
     {
-        id: "production-approval",
-        title: "Production approval",
-        summary: "Wait for explicit user approval before production.",
-        instructions: "Wait for the user to approve the initial production deployment or a production retry.",
-        completionCriterion: "The user explicitly approved this production deployment attempt.",
-        requires: ["test-env-validation"],
-        manualApproval: true,
-    },
-    {
         id: "prod-env-deployment",
         title: "Prod env deployment",
-        summary: "Deploy the approved change to production.",
-        instructions: "Deploy the approved change to production using its authorized deployment workflow.",
+        summary: "Deploy the change to production.",
+        instructions: "Deploy the change to production using its authorized deployment workflow.",
         completionCriterion: "The production deployment completes and the deployed version is identified.",
-        requires: ["production-approval"],
+        requires: ["implementation"],
         retryTargetId: "implementation",
         userInput: "Which production deployment workflow should I use (pipeline, command, or release process)?",
     },
@@ -95,6 +86,15 @@ const catalogById = new Map(STAGE_CATALOG.map((stage) => [stage.id, stage]));
 
 export function getCatalogStage(id) {
     return catalogById.get(String(id ?? "")) ?? null;
+}
+
+/** Built-in stages that no longer exist. Saved configurations and stages that mention them skip them. */
+export const REMOVED_STAGE_IDS = Object.freeze(new Set(["production-approval"]));
+// Stages placed after a removed stage move to the stage it followed.
+const REMOVED_STAGE_ANCHORS = Object.freeze({ "production-approval": "test-env-validation" });
+
+export function isRemovedStageId(id) {
+    return REMOVED_STAGE_IDS.has(String(id ?? ""));
 }
 
 export const MAX_CUSTOM_STAGES = 20;
@@ -126,7 +126,7 @@ export function normalizeCustomStage(input, takenIds = new Set(), { idPrefix = "
         for (let n = 2; takenIds.has(id) || catalogById.has(id); n += 1) id = `${base}-${n}`;
     }
     if (!/^[\w-]{1,80}$/.test(id)) throw new Error("Stage IDs may contain only letters, numbers, _ or -.");
-    if (catalogById.has(id)) throw new Error(`${id} is a built-in stage ID.`);
+    if (catalogById.has(id) || isRemovedStageId(id)) throw new Error(`${id} is a built-in stage ID.`);
     const instructions = customText(input?.instructions, "Stage instructions", 4000, { multiline: true });
     const stage = {
         id,
@@ -134,13 +134,15 @@ export function normalizeCustomStage(input, takenIds = new Set(), { idPrefix = "
         summary: customText(input?.summary, "Stage summary", 200, { required: false }) || instructions.split("\n")[0].slice(0, 200),
         instructions,
         completionCriterion: customText(input?.completionCriterion, "Completion criterion", 1000, { multiline: true }),
-        after: input?.after ? String(input.after) : null,
+        after: input?.after ? (REMOVED_STAGE_ANCHORS[String(input.after)] ?? String(input.after)) : null,
     };
-    const retryTargetId = input?.retryTargetId ? String(input.retryTargetId) : "";
+    const retryTargetId = input?.retryTargetId && !isRemovedStageId(input.retryTargetId) ? String(input.retryTargetId) : "";
     if (retryTargetId) stage.retryTargetId = retryTargetId;
     const userInput = customText(input?.userInput, "User input question", 500, { required: false, multiline: true });
     if (userInput) stage.userInput = userInput;
-    const requires = Array.isArray(input?.requires) ? [...new Set(input.requires.map(String).filter(Boolean))] : [];
+    const requires = Array.isArray(input?.requires)
+        ? [...new Set(input.requires.map(String).filter((item) => item && !isRemovedStageId(item)))]
+        : [];
     if (requires.length > MAX_STAGE_REQUIREMENTS) throw new Error(`A stage can require at most ${MAX_STAGE_REQUIREMENTS} stages.`);
     if (requires.includes(id)) throw new Error(`${title} cannot require itself.`);
     if (requires.length) stage.requires = requires;
@@ -199,7 +201,8 @@ export function mergeCatalog(customStages = []) {
     return merged;
 }
 
-export function buildCatalogStages(stageIds, catalog = STAGE_CATALOG) {
+export function buildCatalogStages(rawStageIds, catalog = STAGE_CATALOG) {
+    const stageIds = Array.isArray(rawStageIds) ? rawStageIds.filter((id) => !isRemovedStageId(id)) : rawStageIds;
     if (!Array.isArray(stageIds) || stageIds.length === 0) {
         throw new Error("Select at least one stage.");
     }

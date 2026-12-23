@@ -99,7 +99,9 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   plans and tracks its work for the current stage there. *Configurations* lets you select reusable stages with checkboxes and preview
   their ordered flow graph. The catalog contains Feature plan, Plan review, Implementation and fix,
   Implementation review, Build & automated checks, Test env deployment, Test env validation,
-  Production approval, Prod env deployment, and Prod env validation. Prerequisites must be selected;
+  Prod env deployment, and Prod env validation. Prerequisites must be selected, but the test env
+  stages are optional: production deployment only requires Implementation and fix, and it doesn't
+  wait for an approval. Saved flows that still list the removed Production approval stage skip it;
   saved custom-stage configurations remain available in the legacy editor. Starting one pins its
   revision into this session's flow state; later edits to the saved
   configuration affect future runs only. Session Factory sends one stage at a time through the
@@ -110,8 +112,8 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   environment and deployment workflow to use. A failed stage with a retry route returns to its
   configured earlier stage: Plan review → Feature plan; Implementation review, Build & automated
   checks, Test env validation, Prod env deployment, and Prod env validation → Implementation and
-  fix. The flow then reruns the stages after the fix, and every production deployment still needs
-  fresh, explicit user approval. After a production failure, *Record rollback* records evidence of a
+  fix. The flow then reruns the stages after the fix. After a production failure, *Record rollback*
+  records evidence of a
   rollback the user has already completed and stops the run; it does not execute deployment or
   rollback commands. The agent can propose a flow change, but it does not take effect until the user
   approves it in the canvas.
@@ -128,7 +130,7 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   - **Place after**: the stage this one comes right after.
   - **Requires**: earlier stages that must also be selected.
   - **On failure, return to**: an optional retry route to an earlier stage.
-  - **Approval gate**: the run waits for your explicit approval, like Production approval.
+  - **Approval gate**: the run waits for your explicit approval before continuing.
   - **Question to ask you first**: optional.
 
   By default a new stage is saved as **yours**, in

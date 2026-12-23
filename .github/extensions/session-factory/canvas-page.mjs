@@ -1193,7 +1193,7 @@ function openCustomStages(sources, editingStage = null) {
       (required.has(stage.id) ? ' checked' : '') + ' /><span>' + esc(stage.title) + '</span></label>').join('') + '</div></fieldset>' +
     '<label class="setting">On failure, return to<select id="stage-retry">' + options(editingStage?.retryTargetId, 'No retry route') + '</select></label>' +
     '<label class="setting"><span><input type="checkbox" id="stage-approval"' + (editingStage?.manualApproval ? ' checked' : '') +
-    ' /> Approval gate: wait for your explicit approval before continuing (like Production approval)</span></label>' +
+    ' /> Approval gate: wait for your explicit approval before continuing</span></label>' +
     '<label class="setting">Question to ask you first (optional)<input class="txt" id="stage-input" maxlength="500" value="' + esc(editingStage?.userInput || '') + '" placeholder="Which dev environment should I deploy to?" /></label>' +
     '<div class="run-controls"><button class="btn primary" id="stage-save">' + (editingStage ? 'Save stage' : 'Add stage') + '</button>' +
     (editingStage ? '<button class="btn" id="stage-cancel">Cancel edit</button>' : '') + '</div>' +

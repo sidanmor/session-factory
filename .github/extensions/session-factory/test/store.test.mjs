@@ -607,7 +607,7 @@ test("catalog selection enforces prerequisites and preserves catalog retry route
     const stages = buildCatalogStages(["implementation", "feature-plan", "plan-review"]);
     assert.deepEqual(stages.map((stage) => stage.id), ["feature-plan", "plan-review", "implementation"]);
     assert.equal(stages.find((stage) => stage.id === "plan-review").retryTargetId, "feature-plan");
-    assert.equal(STAGE_CATALOG.find((stage) => stage.id === "production-approval").manualApproval, true);
+    assert.deepEqual(STAGE_CATALOG.find((stage) => stage.id === "prod-env-deployment").requires, ["implementation"]);
 });
 
 test("stage prompts show the flow at the start and ask the user for stage input", () => {
@@ -619,9 +619,9 @@ test("stage prompts show the flow at the start and ask the user for stage input"
     assert.match(prompt, /2\. Plan review \(on failure returns to Feature plan\)/);
     assert.match(prompt, /3\. Implementation and fix/);
     assert.match(prompt, /7\. Test env validation \(on failure returns to Implementation and fix\)/);
-    assert.match(prompt, /8\. Production approval \(waits for user approval\)/);
-    assert.match(prompt, /9\. Prod env deployment \(on failure returns to Implementation and fix\)/);
-    assert.match(prompt, /10\. Prod env validation \(on failure returns to Implementation and fix\)/);
+    assert.match(prompt, /8\. Prod env deployment \(on failure returns to Implementation and fix\)/);
+    assert.match(prompt, /9\. Prod env validation \(on failure returns to Implementation and fix\)/);
+    assert.doesNotMatch(prompt, /Production approval|waits for user approval/);
     assert.match(prompt, /ask_user tool before doing anything else: "What feature should I build\?/);
     assert.match(prompt, /Run mission: Release feature/);
 
@@ -656,7 +656,7 @@ test("repository custom stages keep their retry route and question in a pinned r
         /must retry an earlier stage/);
 });
 
-test("a custom approval gate with prerequisites waits for the user like Production approval", () => {
+test("a custom approval gate with prerequisites waits for the user", () => {
     const gate = {
         id: "custom-me-security-sign-off", title: "Security sign-off", summary: "Wait for security.",
         instructions: "Ask security to approve.", completionCriterion: "Security approved.",
@@ -712,67 +712,39 @@ for (const [stageId, targetStageId] of [
     });
 }
 
-test("production deployment waits for approval", () => {
-    let state = catalogRunAt("production-approval");
-    assert.equal(state.run.status, "awaiting_approval");
-    assert.equal(state.run.stages.find((stage) => stage.id === "production-approval").dispatchState, "approval");
-    assert.match(contextReminder(state), /manual production approval is pending/i);
-    const anotherConfiguration = {
-        id: "another-config",
-        name: "Another release workflow",
-        revision: 1,
-        stages: buildCatalogStages(STAGE_CATALOG.map((stage) => stage.id)),
-    };
-    assert.throws(() => startConfiguredRun(state, anotherConfiguration, {
-        mission: "Another feature", runId: "another-run", attemptId: "another-attempt",
-    }), /already active/);
-    state = stopConfiguredRun(state);
-    assert.equal(state.run.status, "stopped");
-    assert.equal(state.run.currentStageId, null);
+test("production can be selected without the test env stages and never waits for approval", () => {
+    assert.throws(() => buildCatalogStages(["prod-env-deployment"]), /requires Implementation and fix/);
+    const stages = buildCatalogStages(["feature-plan", "plan-review", "implementation", "prod-env-deployment", "prod-env-validation"]);
+    assert.ok(stages.every((stage) => !stage.manualApproval));
+    let state = startConfiguredRun(null, { id: "lean", name: "Lean release", revision: 1, stages },
+        { mission: "Ship", runId: "lean-run", attemptId: "lean-1" });
+    state = advanceCatalogRunTo(state, "prod-env-validation");
+    assert.equal(state.run.status, "running");
     assert.equal(state.run.pendingApproval, null);
-
-    state = catalogRunAt("production-approval");
-    state = approveConfiguredStage(state, "production-deploy-attempt");
-    assert.equal(state.run.currentStageId, "prod-env-deployment");
-    assert.equal(state.run.stages.find((stage) => stage.id === "prod-env-deployment").dispatchState, "sending");
+    assert.ok(state.run.stages.find((stage) => stage.id === "prod-env-deployment").evidence);
+    assert.throws(() => startConfiguredRun(state, { id: "other", name: "Other", revision: 1, stages },
+        { mission: "Other", runId: "other-run", attemptId: "other-1" }), /already active/);
 });
 
-test("production retry replays implementation and test stages before requiring fresh approval", () => {
+test("a production failure goes back to Implementation and fix, then redeploys without approval", () => {
     let state = prepareConfiguredStage(catalogRunAt("prod-env-validation"), "prod-validation-attempt");
-    const evidence = "Production health check failed.";
     state = failConfiguredStage(state, {
         stageId: "prod-env-validation",
         attemptId: "prod-validation-attempt",
-        evidence,
+        evidence: "Production health check failed.",
     });
+    assert.equal(state.run.currentStageId, "implementation");
+    assert.equal(state.run.stages.find((stage) => stage.id === "prod-env-deployment").status, "pending");
+    state = prepareConfiguredStage(advanceCatalogRunTo(state, "prod-env-deployment"), "prod-redeploy");
+    const deployment = state.run.stages.find((stage) => stage.id === "prod-env-deployment");
+    assert.equal(state.run.status, "running");
     assert.equal(state.run.pendingApproval, null);
-    assert.throws(() => approveConfiguredStage(state, "premature-approval"), /no configured stage waiting for approval/);
-    const approval = () => state.run.stages.find((stage) => stage.id === "production-approval");
-    const deployment = () => state.run.stages.find((stage) => stage.id === "prod-env-deployment");
-    assert.equal(approval().status, "pending");
-    assert.equal(approval().evidence, null);
-    assert.equal(deployment().status, "pending");
-
-    state = advanceCatalogRunTo(state, "production-approval");
-    assert.equal(state.run.status, "awaiting_approval");
-    assert.deepEqual(state.run.pendingApproval, {
-        kind: "production-retry",
-        sourceStageId: "prod-env-validation",
-        targetStageId: "production-approval",
-        evidence,
-        requestedAt: state.run.pendingApproval.requestedAt,
-    });
+    assert.equal(deployment.attempt, 2);
     assert.equal(state.run.stages.find((stage) => stage.id === "test-env-validation").attemptHistory.length, 2);
-    assert.equal(prepareConfiguredStage(state, "premature-deploy"), state);
-    state = approveConfiguredStage(state, "prod-redeploy-attempt");
-    assert.equal(approval().attemptHistory.length, 2);
-    assert.equal(state.run.currentStageId, "prod-env-deployment");
-    assert.equal(deployment().attemptId, "prod-redeploy-attempt");
-    assert.equal(deployment().dispatchState, "sending");
 });
 
-test("a completed rollback can still be recorded during repair or at the next approval", () => {
-    let state = catalogRunAt("prod-env-deployment");
+test("a completed rollback can be recorded while a production failure is being fixed", () => {
+    let state = prepareConfiguredStage(catalogRunAt("prod-env-deployment"), "prod-deploy");
     assert.throws(() => recordConfiguredRollback(state, "Not a retry"), /only be recorded after a failed production/);
     state = failConfiguredStage(state, {
         stageId: "prod-env-deployment",
@@ -781,18 +753,32 @@ test("a completed rollback can still be recorded during repair or at the next ap
     });
     assert.throws(() => recordConfiguredRollback(state, ""), /Rollback evidence is required/);
     const evidence = "Rolled back to release 42 and verified health.";
-    for (const runState of [state, advanceCatalogRunTo(state, "production-approval")]) {
-        const stopped = recordConfiguredRollback(runState, evidence);
-        assert.equal(stopped.run.status, "stopped");
-        assert.equal(stopped.run.currentStageId, null);
-        assert.deepEqual(stopped.run.resolution, {
-            outcome: "rolled_back",
-            evidence,
-            completedAt: stopped.run.resolution.completedAt,
-        });
-    }
+    const stopped = recordConfiguredRollback(state, evidence);
+    assert.equal(stopped.run.status, "stopped");
+    assert.equal(stopped.run.currentStageId, null);
+    assert.deepEqual(stopped.run.resolution, { outcome: "rolled_back", evidence, completedAt: stopped.run.resolution.completedAt });
 });
 
+test("saved flows that still list Production approval start without it", () => {
+    assert.ok(!STAGE_CATALOG.some((stage) => stage.id === "production-approval"));
+    const ids = ["feature-plan", "plan-review", "implementation", "production-approval", "prod-env-deployment"];
+    assert.deepEqual(buildCatalogStages(ids).map((stage) => stage.id), ["feature-plan", "plan-review", "implementation", "prod-env-deployment"]);
+    const pinned = [
+        ...buildCatalogStages(["feature-plan", "plan-review", "implementation"]),
+        { id: "production-approval", title: "Production approval", instructions: "Wait.", completionCriterion: "Approved." },
+        { id: "custom-smoke", title: "Smoke", instructions: "Smoke.", completionCriterion: "Smoke passes.", retryTargetId: "production-approval" },
+    ];
+    const state = startConfiguredRun(null, { id: "old", name: "Old", revision: 1, stages: pinned },
+        { mission: "Old", runId: "old-run", attemptId: "old-1" });
+    assert.deepEqual(state.run.stages.map((stage) => stage.id), ["feature-plan", "plan-review", "implementation", "custom-smoke"]);
+    assert.equal(state.run.stages[3].retryTargetId, undefined);
+    const merged = mergeCatalog([{ id: "custom-gate", title: "Gate", instructions: "x", completionCriterion: "y",
+        after: "production-approval", requires: ["production-approval"], retryTargetId: "production-approval" }]);
+    const gate = merged.find((stage) => stage.id === "custom-gate");
+    assert.equal(merged[merged.indexOf(gate) - 1].id, "test-env-validation");
+    assert.deepEqual(gate.requires, []);
+    assert.equal(gate.retryTargetId, undefined);
+});
 test("live run edits preserve stable IDs and completed stage evidence", () => {
     let state = startConfiguredRun(null, config, { mission: "Ship feature", runId: "run-2", attemptId: "attempt-1" });
     state = confirmConfiguredDispatch(state, "attempt-1");
