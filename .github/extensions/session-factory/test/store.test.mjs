@@ -329,7 +329,7 @@ test("All Sessions is a standalone toolbar button between Timeline and Templates
     assert.match(scopeSegment, /data-scope="mission"/);
     assert.match(scopeSegment, /data-scope="session"/);
     assert.doesNotMatch(scopeSegment, /data-scope="dashboard"/);
-    assert.match(html, /<button[^>]*id="view-timeline"[^>]*>Timeline<\/button>\s*<\/div>\s*<button[^>]*data-scope="dashboard"[^>]*>All Sessions<\/button>\s*<button[^>]*id="templates-btn"/);
+    assert.match(html, /<button[^>]*id="view-timeline"[^>]*>Timeline<\/button>\s*<\/div>\s*<button[^>]*data-scope="dashboard"[^>]*>All Sessions<\/button>\s*<div class="tb-actions">\s*<button[^>]*id="templates-btn"/);
 });
 test("configuration and live-run controls are present and the canvas script parses", async () => {
     const { renderPage } = await import("../canvas-page.mjs");

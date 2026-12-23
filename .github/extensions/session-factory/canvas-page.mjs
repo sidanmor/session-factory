@@ -12,52 +12,74 @@ export function renderPage(token) {
 <title>Session Flow</title>
 <style>
   :root { color-scheme: light dark; --muted: var(--text-color-muted, #8b949e); --ok: #2da44e; --active: #0969da; --blocked: #cf222e; --warn: #bf8700;
-          --bg: var(--background-color-default, Canvas); --border: var(--border-color-default, rgba(127,127,127,.35)); }
-  body { font: 14px/1.45 var(--font-sans, system-ui, sans-serif); margin: 0; padding: 0 20px 16px; background: var(--bg); color: var(--text-color-default, CanvasText); }
-  h1 { font-size: 16px; margin: 0 0 4px; }
-  h2 { font-size: 13px; margin: 14px 0 6px; }
-  .mission { font-size: 15px; margin: 0 0 12px; }
-  .bar { height: 8px; border-radius: 4px; background: rgba(127,127,127,.25); overflow: hidden; margin: 4px 0 2px; }
-  .bar > div { height: 100%; background: var(--ok); }
+          --bg: var(--background-color-default, Canvas); --border: var(--border-color-default, rgba(127,127,127,.35));
+          --surface: color-mix(in srgb, CanvasText 4%, transparent); --hover: color-mix(in srgb, var(--active) 8%, transparent); }
+  body { font: 13px/1.5 var(--font-sans, system-ui, sans-serif); margin: 0; padding: 0 20px 24px; background: var(--bg); color: var(--text-color-default, CanvasText); }
+  h1 { font-size: 18px; line-height: 1.3; margin: 0; }
+  h2 { font-size: 14px; margin: 18px 0 6px; }
+  h3 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 18px 0 6px; }
+  code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; padding: 0 4px; border-radius: 4px; background: var(--surface); }
+  .page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 6px 0 4px; }
+  .page-head .title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .page-head .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sub { color: var(--muted); font-size: 12px; margin: 2px 0 12px; }
+  .summary { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 8px 0 12px; background: var(--surface); }
+  .summary .mission { margin-bottom: 10px; }
+  .progress-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .mission { font-size: 15px; font-weight: 500; margin: 0 0 12px; }
+  .bar { height: 6px; border-radius: 3px; background: rgba(127,127,127,.22); overflow: hidden; margin: 6px 0 4px; }
+  .bar > div { height: 100%; background: var(--ok); border-radius: 3px; transition: width .3s ease; }
   .muted { color: var(--muted); font-size: 12px; }
-  ol { padding-left: 0; list-style: none; margin: 12px 0; }
-  li { display: flex; gap: 8px; padding: 6px 8px; border-radius: 6px; }
-  li.active { outline: 2px solid var(--active); }
-  li.done .title, li.skipped .title { text-decoration: line-through; color: var(--muted); }
-  li.blocked { outline: 2px solid var(--blocked); }
+  .hint { color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
+  ol { padding-left: 0; list-style: none; margin: 8px 0 12px; }
+  li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; border: 1px solid transparent; }
+  li > .muted:first-child { min-width: 18px; text-align: right; padding-top: 1px; }
+  li.active { border-color: var(--active); background: color-mix(in srgb, var(--active) 7%, transparent); }
+  li.done .title, li.skipped .title { color: var(--muted); }
+  li.blocked { border-color: var(--blocked); background: color-mix(in srgb, var(--blocked) 7%, transparent); }
   .clickable { cursor: pointer; }
-  .clickable:hover { background: color-mix(in srgb, var(--active) 8%, transparent); }
+  .clickable:hover { background: var(--hover); }
   .clickable:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); }
-  .badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid currentColor; white-space: nowrap; height: fit-content; }
+  .badge { font-size: 11px; line-height: 16px; padding: 0 7px; border-radius: 10px; border: 1px solid currentColor; white-space: nowrap; height: fit-content; }
   .badge.active { color: var(--active); } .badge.done { color: var(--ok); } .badge.blocked { color: var(--blocked); }
   .badge.pending, .badge.draft, .badge.skipped { color: var(--muted); } .badge.stalled { color: var(--warn); }
+  .badge.paused, .badge.awaiting_approval { color: var(--warn); } .badge.running { color: var(--active); }
+  .badge.completed { color: var(--ok); } .badge.stopped { color: var(--muted); }
   .detail { font-size: 12px; color: var(--muted); }
-  .meta { font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
-  .blocker { border-left: 3px solid var(--blocked); padding: 6px 10px; margin: 8px 0; }
-  .notice { border-left: 3px solid var(--active); padding: 6px 10px; margin: 8px 0; }
-  .stalled { border-left: 3px solid var(--warn); padding: 6px 10px; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .meta { font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
+  .blocker, .notice, .stalled, .approval-box { border-radius: 8px; padding: 8px 12px; margin: 8px 0; border: 1px solid; }
+  .blocker { border-color: color-mix(in srgb, var(--blocked) 45%, transparent); background: color-mix(in srgb, var(--blocked) 8%, transparent); }
+  .notice { border-color: color-mix(in srgb, var(--active) 40%, transparent); background: color-mix(in srgb, var(--active) 7%, transparent); }
+  .notice.link { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .stalled { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .activity { font-size: 12px; margin: 0; padding-left: 0; list-style: none; }
-  .activity li { padding: 2px 0; display: block; }
-  .kind { display: inline-block; width: 52px; color: var(--muted); }
-  .auto-tag { font-size: 11px; color: var(--muted); }
-  button.btn { border: 1px solid var(--border); background: var(--bg); color: inherit; border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
-  button.btn:hover { border-color: var(--active); }
+  .activity li { padding: 3px 0; display: block; border: 0; }
+  .kind { display: inline-block; min-width: 44px; margin: 0 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; text-align: center; color: var(--muted); background: var(--surface); }
+  .auto-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 7px; font-weight: 400; }
+  button.btn, .icon { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; box-sizing: border-box; border: 1px solid var(--border); background: var(--bg); color: inherit;
+                      border-radius: 6px; padding: 0 10px; font: inherit; font-size: 12px; line-height: 1; cursor: pointer; white-space: nowrap; }
+  button.btn:hover, .icon:hover { border-color: var(--active); background: var(--hover); }
   button.btn.primary { background: var(--active); border-color: var(--active); color: var(--color-white, #fff); }
+  button.btn.primary:hover { filter: brightness(1.1); }
   button.btn.danger { color: var(--blocked); }
+  button.btn.danger:hover { border-color: var(--blocked); background: color-mix(in srgb, var(--blocked) 8%, transparent); }
   button.btn:disabled { opacity: .5; cursor: default; }
-  input.txt, select.txt, textarea.txt { box-sizing: border-box; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; font-size: 12px; }
+  input.txt, select.txt, textarea.txt { box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; font-size: 12px; }
+  input.txt:focus, textarea.txt:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--active) 50%, transparent); outline-offset: 0; border-color: var(--active); }
 
   /* Toolbar */
-  .toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 10px 0 8px; background: var(--bg); }
-  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 0; margin-bottom: 6px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  .tb-actions { display: flex; gap: 6px; margin-left: auto; }
+  .seg { display: inline-flex; height: 28px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
   .seg[hidden] { display: none; }
-  .seg button { border: 0; background: transparent; color: inherit; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  .seg button { border: 0; background: transparent; color: inherit; padding: 0 10px; font: inherit; font-size: 12px; cursor: pointer; }
   .seg button + button { border-left: 1px solid var(--border); }
+  .seg button:hover { background: var(--hover); }
   .seg button[aria-pressed="true"] { background: var(--active); color: var(--color-white, #fff); }
   .toolbar > button.btn[aria-pressed="true"] { background: var(--active); border-color: var(--active); color: var(--color-white, #fff); }
-  .icon { min-width: 30px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 8px; }
-  .icon.gear { font-size: 16px; }
-  .icon:hover, .icon[aria-expanded="true"] { border-color: var(--active); }
+  .icon { min-width: 30px; }
+  .icon.gear { font-size: 15px; padding: 0 8px; }
+  .icon[aria-expanded="true"] { border-color: var(--active); }
   .seg button:focus-visible, .icon:focus-visible, button.btn:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); outline-offset: 1px; }
   .panel { position: absolute; top: 100%; right: 0; width: 260px; max-width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
            background: var(--bg); box-shadow: 0 6px 20px rgba(0,0,0,.2); }
@@ -86,25 +108,33 @@ export function renderPage(token) {
                  border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 7px solid var(--border); }
   .edge.done { background: var(--ok); } .edge.done::after { border-top-color: var(--ok); }
   .edge.todo { background: repeating-linear-gradient(to bottom, var(--border) 0 4px, transparent 4px 8px); }
-  .catalog-picker { display: grid; gap: 6px; max-height: 38vh; overflow: auto; margin: 8px 0; }
-  .catalog-option { display: flex; gap: 9px; align-items: flex-start; padding: 8px; border: 1px solid var(--border); border-radius: 7px; cursor: pointer; }
-  .catalog-option:has(input:checked) { border-color: var(--active); background: color-mix(in srgb, var(--active) 6%, transparent); }
-  .catalog-option input { margin-top: 4px; }
+  .catalog-picker { display: grid; gap: 6px; max-height: 40vh; overflow: auto; margin: 8px 0; padding-right: 2px; }
+  .catalog-option { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+  .catalog-option:hover { background: var(--hover); }
+  .catalog-option:has(input:checked) { border-color: var(--active); background: color-mix(in srgb, var(--active) 8%, transparent); }
+  .catalog-option input { margin-top: 3px; }
   .catalog-option span { display: grid; gap: 2px; }
   .catalog-option small { color: var(--muted); font-size: 11px; }
+  .catalog-option .tag { justify-self: start; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--warn); }
+  .picker-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 14px; }
+  .picker-head .line { display: flex; gap: 6px; }
   .configured-flow { display: flex; flex-direction: column; align-items: center; margin: 10px 0; }
-  .wf-node { width: min(100%, 440px); box-sizing: border-box; border: 2px solid var(--border); border-radius: 9px; padding: 7px 10px; }
-  .wf-node.active { border-color: var(--active); } .wf-node.done { border-color: var(--ok); }
-  .wf-node.blocked { border-color: var(--blocked); } .wf-node.awaiting { border-color: var(--warn); }
-  .wf-edge { height: 22px; border-left: 2px solid var(--border); position: relative; }
-  .wf-edge::after { content: ""; position: absolute; bottom: -1px; left: -5px; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid var(--border); }
+  .wf-node { width: min(100%, 440px); box-sizing: border-box; border: 1.5px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--bg); }
+  .wf-node.active { border-color: var(--active); box-shadow: 0 0 0 3px color-mix(in srgb, var(--active) 18%, transparent); }
+  .wf-node.done { border-color: var(--ok); }
+  .wf-node.blocked { border-color: var(--blocked); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 15%, transparent); }
+  .wf-node.awaiting { border-color: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 15%, transparent); }
+  .wf-node .evidence { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+  .wf-node .evidence.fail { color: var(--blocked); }
+  .wf-node .evidence.ok { color: var(--muted); }
+  .wf-edge { height: 20px; border-left: 2px solid var(--border); position: relative; }
+  .wf-edge::after { content: ""; position: absolute; bottom: -1px; left: -5px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 6px solid var(--border); }
   .wf-edge.done { border-left-color: var(--ok); } .wf-edge.done::after { border-top-color: var(--ok); }
-  .wf-head { display: flex; justify-content: space-between; gap: 8px; }
-  .retry-paths { width: min(100%, 440px); margin-top: 8px; border-left: 2px dashed var(--warn); padding-left: 10px; }
-  .retry-path { display: flex; align-items: flex-start; gap: 6px; padding: 3px 0; font-size: 11px; }
-  .retry-arrow { color: var(--warn); font-size: 17px; line-height: 1; }
+  .wf-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .retry-paths { width: min(100%, 440px); box-sizing: border-box; margin-top: 12px; border: 1px dashed color-mix(in srgb, var(--warn) 60%, transparent); border-radius: 8px; padding: 8px 12px; }
+  .retry-path { display: flex; align-items: flex-start; gap: 6px; padding: 3px 0; font-size: 12px; }
+  .retry-arrow { color: var(--warn); font-size: 15px; line-height: 1.2; }
   .retry-path.failed { font-weight: 600; }
-  .approval-box { border-left: 3px solid var(--warn); padding: 8px 10px; margin: 8px 0; }
   @media (prefers-reduced-motion: no-preference) {
     .node.active { animation: pulse 2s ease-in-out infinite; }
     @keyframes pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--active) 10%, transparent); } }
@@ -155,13 +185,29 @@ export function renderPage(token) {
   .controls { display: grid; gap: 8px; margin-top: 8px; }
   .controls .line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .controls .line .txt { flex: 1; min-width: 120px; }
+  .approval-box { border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
   .msg { font-size: 12px; min-height: 16px; }
   .msg.err { color: var(--blocked); } .msg.ok { color: var(--ok); }
-  .modal { position: fixed; z-index: 6; left: 50%; top: 40px; transform: translateX(-50%); width: min(560px, 94vw); max-height: calc(100vh - 80px); overflow-y: auto;
-           background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.3); padding: 14px 16px; box-sizing: border-box; }
-  .modal textarea { width: 100%; min-height: 220px; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; }
-  .tpl { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
-  .tpl .thead { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .modal { position: fixed; z-index: 6; left: 50%; top: 32px; transform: translateX(-50%); width: min(640px, 94vw); max-height: calc(100vh - 64px); overflow-y: auto;
+           background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); padding: 0 18px 18px; box-sizing: border-box; }
+  .modal > .dhead { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 14px 0 10px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+  .modal textarea.txt { width: 100%; min-height: 72px; resize: vertical; line-height: 1.45; }
+  .modal textarea.json, .modal #ex-text { min-height: 220px; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; }
+  .modal .setting input.txt, .modal .setting select { width: 100%; }
+  .tpl { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+  .tpl.is-default { border-color: color-mix(in srgb, var(--active) 55%, transparent); }
+  .tpl .thead { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tpl .thead > span:last-child { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tpl details { margin-top: 4px; }
+  .stage-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; padding: 0; list-style: none; }
+  .stage-chips li { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; background: var(--surface); border: 1px solid var(--border); }
+  .stage-chips li.custom { border-color: color-mix(in srgb, var(--warn) 60%, transparent); }
+  .form-card { border: 1px solid var(--border); border-radius: 10px; padding: 4px 14px 14px; margin-top: 12px; background: var(--surface); }
+  .empty { text-align: center; border: 1px dashed var(--border); border-radius: 10px; padding: 18px 16px; margin: 12px 0; }
+  .empty p { margin: 0 0 10px; }
+  .run-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+  .run-head h2 { margin: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .run-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
 </style>
 </head>
 <body>
@@ -177,10 +223,12 @@ export function renderPage(token) {
     <button type="button" id="view-timeline" data-view="timeline" aria-pressed="false">Timeline</button>
   </div>
   <button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
+  <div class="tb-actions">
   <button class="icon" id="templates-btn" title="Mission templates" aria-label="Mission templates">Templates</button>
   <button class="icon" id="configurations-btn" title="Session configurations" aria-label="Session configurations">Configurations</button>
   <button class="icon" id="export-btn" title="Export the flow" aria-label="Export the flow">Export</button>
   <button class="icon gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>
+  </div>
   <div class="panel" id="panel" hidden role="dialog" aria-label="Session Factory settings">
     <h2>Session Factory settings</h2>
     <label class="row">
@@ -242,8 +290,12 @@ let view = 'list';
 
 function activityList(s) {
   const items = (s.activity || []).slice(-12).reverse().map((a) =>
-    '<li><span class="muted">' + esc(time(a.at)) + '</span> <span class="kind">' + esc(a.kind) + '</span>' + esc(a.text) + '</li>').join('');
-  return '<h1>Activity</h1><ul class="activity">' + (items || '<li class="muted">No activity yet.</li>') + '</ul>';
+    '<li><span class="muted">' + esc(time(a.at)) + '</span><span class="kind">' + esc(a.kind) + '</span>' + esc(a.text) + '</li>').join('');
+  return '<h2>Activity</h2><ul class="activity">' + (items || '<li class="muted">No activity yet.</li>') + '</ul>';
+}
+function pageHead(title, extras = '', actions = '') {
+  return '<div class="page-head"><div class="title-line"><h1>' + title + '</h1>' + extras + '</div>' +
+    (actions ? '<div class="actions">' + actions + '</div>' : '') + '</div>';
 }
 function stepMeta(st) {
   const bits = [];
@@ -340,8 +392,11 @@ function configuredGraph(stages, currentStageId = null, retryHistory = []) {
       '<div class="wf-head"><strong>' + esc(stage.title) + '</strong><span class="badge ' + esc(status === 'awaiting' ? 'pending' : status) + '">' +
       esc(status === 'awaiting' ? 'awaiting approval' : status) + '</span></div>' +
       (stage.summary ? '<div class="detail">' + esc(stage.summary) + '</div>' : '') +
-      (stage.id === currentStageId ? '<div class="detail">Current attempt ' + Number(stage.attempt || 0) + '</div>' : '') +
+      (stage.id === currentStageId ? '<div class="detail">Current attempt ' + Number(stage.attempt || 0) +
+        (stage.dispatchRevision ? ' · flow revision ' + stage.dispatchRevision : '') + '</div>' : '') +
       (failures ? '<div class="detail">Failed ' + failures + ' time' + (failures === 1 ? '' : 's') + '; retry path active.</div>' : '') +
+      (stage.status === 'done' && stage.evidence ? '<div class="evidence ok">✓ ' + esc(stage.evidence) + '</div>' : '') +
+      (stage.status !== 'done' && stage.lastFailure ? '<div class="evidence fail">Last failure: ' + esc(stage.lastFailure.evidence) + '</div>' : '') +
       '</div>');
   });
   parts.push('<div class="wf-edge" aria-hidden="true"></div><div class="node terminal">End</div>');
@@ -354,7 +409,7 @@ function configuredGraph(stages, currentStageId = null, retryHistory = []) {
       '</span></div>';
   }).join('');
   return '<div class="configured-flow" aria-label="Configured session flow graph">' + parts.join('') +
-    (routes ? '<div class="retry-paths"><strong class="detail">Failure and retry routes</strong>' + routes + '</div>' : '') + '</div>';
+    (routes ? '<div class="retry-paths"><h3 style="margin:0 0 4px">Failure and retry routes</h3>' + routes + '</div>' : '') + '</div>';
 }
 // rows: [{ number, title, status, start, end, mission? }]
 function timelineView(rows, emptyText) {
@@ -380,15 +435,15 @@ function timelineView(rows, emptyText) {
   return '<div class="tl" aria-label="Timeline">' + body + '</div><div class="tl-axis"><span>' + esc(stamp(new Date(t0).toISOString())) + '</span><span>now</span></div>';
 }
 function automaticTag(auto) {
-  return '<div class="auto-tag">Automatic mission flow: ' + (auto ? 'on' : 'off') + '</div>';
+  return '<span class="auto-tag" title="Automatic mission flow is ' + (auto ? 'on' : 'off') + ' (change it in ⚙ settings)">automatic ' + (auto ? 'on' : 'off') + '</span>';
 }
-function progressSummary({ progress, activeStep, turn }) {
+function progressSummary({ progress, activeStep, turn }, unit = 'steps') {
   const { done, total } = progress;
   const pct = total ? Math.round((done / total) * 100) : 0;
   const active = activeStep ? 'Step ' + activeStep.number + ': ' + esc(activeStep.title) : 'none';
-  return '<div><strong>' + done + '/' + total + '</strong> steps done</div>' +
+  return '<div class="progress-line"><span><strong>' + done + '</strong> of ' + total + ' ' + unit + ' done</span><span class="muted">' + pct + '%</span></div>' +
     '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
-    '<div class="muted">Active: ' + active + (turn?.state === 'running' ? ' · turn in progress' : '') + '</div>';
+    (activeStep !== undefined ? '<div class="muted">Active: ' + active + (turn?.state === 'running' ? ' · turn in progress' : '') + '</div>' : '');
 }
 function stalledBanner(st) {
   if (!st) return '';
@@ -444,8 +499,9 @@ function runPanel(run) {
         '</div><div class="detail">Done when: ' + esc(stage.completionCriterion) + '</div></div></li>').join('') +
       '</ol><button class="btn primary" data-run-action="accept-suggestion">Approve</button> ' +
       '<button class="btn" data-run-action="reject-suggestion">Reject</button></div>' : '';
-  return '<section class="card"><h2>' + esc(run.configurationName) + ' · run ' + esc(run.status) +
-    ' · revision ' + run.revision + '</h2>' +
+  return '<section class="summary"><div class="run-head"><h2>' + esc(run.configurationName) +
+    ' <span class="badge ' + esc(run.status) + '">' + esc(run.status.replace('_', ' ')) + '</span></h2>' +
+    '<span class="muted">flow revision ' + run.revision + '</span></div>' +
     (run.pauseReason ? '<div class="blocker">' + esc(run.pauseReason) + '</div>' : '') +
     (run.status === 'awaiting_approval' ? '<div class="approval-box"><strong>Production approval required.</strong> ' +
       (run.pendingApproval?.kind === 'production-retry'
@@ -453,56 +509,53 @@ function runPanel(run) {
         : 'The selected flow is waiting for explicit approval before deploying to production.') + '</div>' : '') +
     (run.resolution?.outcome === 'rolled_back' ? '<div class="notice"><strong>Rollback recorded.</strong> ' + esc(run.resolution.evidence) + '</div>' : '') +
     (run.restartRequested ? '<div class="notice">Restart queued; the current attempt will be discarded when its turn ends.</div>' : '') +
-    (['running', 'paused'].includes(run.status) ? '<div class="muted">Stopping prevents later stages from being dispatched; it does not cancel an agent turn already in progress.</div>' : '') +
-    '<h3>Flow graph</h3>' + configuredGraph(run.stages, run.currentStageId, run.retryHistory) +
-    '<ol>' + run.stages.map((stage) => '<li><strong>' + esc(stage.title) + '</strong> — ' + esc(stage.status) +
-      (stage.evidence ? '<div class="detail">Evidence: ' + esc(stage.evidence) + '</div>' : '') +
-      (stage.lastFailure ? '<div class="detail">Last failure: ' + esc(stage.lastFailure.evidence) + '</div>' : '') +
-      (stage.dispatchRevision ? '<div class="detail">Ran under revision ' + stage.dispatchRevision + '</div>' : '') +
-      (stage.id === run.currentStageId ? '<div class="detail">Current attempt ' + stage.attempt + '</div>' : '') +
-      '</li>').join('') + '</ol>' + suggestion +
-    runRevisionHistory(run) +
-    '<div class="controls"><div class="line">' + controls +
-    (['completed', 'stopped'].includes(run.status) ? '<button class="btn" data-run-save>Save as configuration</button>' : '') +
-    '</div></div></section>';
+    '<div class="run-controls">' + controls +
+    (['completed', 'stopped'].includes(run.status) ? '<button class="btn" data-run-save>Save as configuration</button>' : '') + '</div>' +
+    (['running', 'paused'].includes(run.status) ? '<div class="muted">Stop prevents later stages from being dispatched; it does not cancel an agent turn already in progress.</div>' : '') +
+    '</section>' + suggestion +
+    '<h3>Flow</h3>' + configuredGraph(run.stages, run.currentStageId, run.retryHistory) +
+    runRevisionHistory(run);
 }
 function factoryLink(run) {
   if (!run || !['running', 'paused', 'awaiting_approval'].includes(run.status)) return '';
   const stage = run.stages.find((item) => item.id === run.currentStageId);
-  return '<div class="notice">Session Factory: <strong>' + esc(run.configurationName) + '</strong> · ' + esc(run.status) +
-    (stage ? ' · stage: ' + esc(stage.title) : '') +
-    ' <button class="btn" data-goto-scope="factory">Open Session Factory</button></div>';
+  return '<div class="notice link"><span>Session Factory: <strong>' + esc(run.configurationName) + '</strong> · ' + esc(run.status.replace('_', ' ')) +
+    (stage ? ' · stage: ' + esc(stage.title) : '') + '</span>' +
+    '<button class="btn" data-goto-scope="factory">Open Session Factory</button></div>';
 }
 function renderFactory(s) {
   const run = s.run;
-  const head = '<h1>Session Factory</h1><p class="muted">The full session pipeline, from planning and implementation to deployment and validation. ' +
-    'Session Factory runs one stage at a time; the agent tracks its own work for each stage in Current Mission.</p>' +
-    '<p><button class="btn primary" data-start-default>Start default configuration</button> <button class="btn" data-open-configurations>Configurations</button></p>';
+  const live = run && ['running', 'paused', 'awaiting_approval'].includes(run.status);
+  const head = pageHead('Session Factory', '',
+    (live ? '' : '<button class="btn primary" data-start-default>Start default configuration</button>') +
+    '<button class="btn" data-open-configurations>Configurations</button>') +
+    '<p class="sub">The full pipeline, from planning and implementation to deployment and validation. ' +
+    'Session Factory runs one stage at a time; the agent tracks its own work for each stage in Current Mission.</p>';
   if (!run) {
-    return head + '<p class="muted">No Session Factory run in this session yet. Start the default configuration, or open Configurations to choose or set up another one.</p>';
+    return head + '<div class="empty"><p><strong>No Session Factory run in this session yet.</strong></p>' +
+      '<p class="muted">Start the default configuration, or open Configurations to choose, create or customize one for this repository.</p>' +
+      '<button class="btn primary" data-start-default>Start default configuration</button> <button class="btn" data-open-configurations>Configurations</button></div>';
   }
   const done = run.stages.filter((stage) => stage.status === 'done').length;
-  const pct = run.stages.length ? Math.round((done / run.stages.length) * 100) : 0;
   return head + (run.mission && run.mission !== run.configurationName ? '<p class="mission">' + esc(run.mission) + '</p>' : '') +
-    '<div><strong>' + done + '/' + run.stages.length + '</strong> stages done</div>' +
-    '<div class="bar"><div style="width:' + pct + '%"></div></div>' + runPanel(run);
+    progressSummary({ progress: { done, total: run.stages.length } }, 'stages') + runPanel(run);
 }
 function render(s) {
   const auto = !!s.settings?.autoMissionFlow;
   const tag = automaticTag(auto);
   const factory = factoryLink(s.run);
   if (!s.exists) {
-    return '<h1>Session Flow</h1>' + tag + factory + (auto
-      ? '<p class="muted">Waiting for the first prompt. Copilot will draft the mission from this chat and keep the plan updated automatically.</p>'
-      : '<p class="muted">No mission yet. Ask Copilot to plan the session\\'s mission, start from a template, or turn on automatic mission flow in settings (⚙).</p>') +
-      '<p><button class="btn" data-open-templates>Start from a template</button></p>';
+    return pageHead('Current Mission', tag) + factory + '<div class="empty"><p class="muted">' + (auto
+      ? 'Waiting for the first prompt. Copilot will draft the mission from this chat and keep the plan updated automatically.'
+      : 'No mission yet. Ask Copilot to plan the session\\'s mission, start from a template, or turn on automatic mission flow in settings (⚙).') +
+      '</p><button class="btn" data-open-templates>Start from a template</button></div>';
   }
   if (s.draft || !s.steps.length) {
-    return '<h1>Mission <span class="badge draft">draft</span></h1>' + tag + factory + '<p class="mission">' + esc(s.mission) + '</p>' +
-      '<div class="notice">' + (auto
+    return pageHead('Current Mission', '<span class="badge draft">draft</span>' + tag) + factory +
+      '<div class="summary"><p class="mission">' + esc(s.mission) + '</p><div class="muted">' + (auto
         ? 'Drafted from this chat. Copilot will build the plan steps on its next turn.'
         : 'Drafted from this chat. Ask Copilot to plan the mission, or turn on automatic mission flow in settings (⚙).') +
-      ' <button class="btn" data-open-templates>Use a template</button></div>' +
+      '</div><p style="margin:10px 0 0"><button class="btn" data-open-templates>Use a template</button></p></div>' +
       activityList(s);
   }
   const blocker = s.blocker
@@ -513,9 +566,10 @@ function render(s) {
   const body = view === 'graph' ? graphView(s)
     : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [{ ...st, start: st.startedAt, end: st.finishedAt }, ...(st.children || []).map(childRow)]), 'No step has started yet.')
     : listView(s);
-  return '<h1>Mission</h1>' + tag + factory + '<p class="mission">' + esc(s.mission) + '</p>' +
-    progressSummary(s) + turn + blocker + stalledBanner(s.stalledStep) + nestedStrip(s) +
-    '<div class="muted">Click a step for details or Ask Copilot.</div>' + body + activityList(s);
+  return pageHead('Current Mission', tag) + factory +
+    '<div class="summary"><p class="mission">' + esc(s.mission) + '</p>' + progressSummary(s) + '</div>' +
+    turn + blocker + stalledBanner(s.stalledStep) + nestedStrip(s) +
+    '<div class="hint">Click a step for details or to Ask Copilot.</div>' + body + activityList(s);
 }
 function sessionMissions(s) {
   return [...s.pastMissions, ...(s.currentMission ? [s.currentMission] : [])];
@@ -557,10 +611,11 @@ function renderSession(s) {
     : view === 'graph' ? graphView(flow, detail, 'Latest mission')
     : view === 'timeline' ? timelineView(steps.flatMap((row) => [row, ...missionChildren(row.mission).map(childRow)]), 'No mission has started yet.')
     : listView(flow, detail);
-  return '<h1>Full Session</h1>' + automaticTag(s.settings.autoMissionFlow) +
-    (s.currentMission ? '<p class="mission">Current mission: ' + esc(s.currentMission.mission) + '</p>' : '') +
-    progressSummary(s) + stalledBanner(s.stalledStep) + body +
-    '<h1>Session requests</h1><p class="muted">Requests from the chat, including those without a saved plan.</p>' +
+  return pageHead('Full Session', automaticTag(s.settings.autoMissionFlow)) +
+    '<p class="sub">Every mission saved in this session, oldest first, and the requests that led to them.</p>' +
+    '<div class="summary">' + (s.currentMission ? '<p class="mission"><span class="muted">Current mission</span><br>' + esc(s.currentMission.mission) + '</p>' : '') +
+    progressSummary(s) + '</div>' + stalledBanner(s.stalledStep) + body +
+    '<h2>Session requests</h2><p class="muted">Requests from the chat, including those without a saved plan.</p>' +
     '<ol class="activity">' + (history || '<li class="muted">No requests yet.</li>') + '</ol>';
 }
 function renderDashboard(d) {
@@ -595,9 +650,10 @@ function renderDashboard(d) {
   const cards = d.sessions.filter(isTop).map((x) => card(x, 0)).join('');
   const stalled = d.sessions.filter((x) => x.stalled).length;
   const blocked = d.sessions.filter((x) => x.blocker).length;
-  return '<h1>All Sessions</h1><div class="meta"><span>' + d.sessions.length + ' sessions with a mission flow</span>' +
+  return pageHead('All Sessions', '', '<button class="btn" data-rescan>Rescan</button>') +
+    '<div class="meta"><span>' + d.sessions.length + ' sessions with a mission flow</span>' +
     (stalled ? '<span>' + stalled + ' stalled</span>' : '') + (blocked ? '<span>' + blocked + ' blocked</span>' : '') +
-    '<span>Scanned ' + esc(time(d.scannedAt)) + '</span><button class="btn" data-rescan>Rescan</button></div>' +
+    '<span>Scanned ' + esc(time(d.scannedAt)) + '</span></div>' +
     '<div class="cards">' + (cards || '<p class="muted">No sessions have a mission flow yet.</p>') + '</div>';
 }
 
@@ -862,7 +918,7 @@ function openConfigurationEditor(configuration = null, stageCatalog = [], source
   if (editing && !catalogIds) {
     openModal('Edit legacy configuration',
       '<p class="muted">This saved configuration uses custom stages. It is preserved in the legacy editor; create a new configuration to use the checkbox stage catalog.</p>' +
-      '<label class="setting">Configuration JSON<textarea class="txt" id="config-json" spellcheck="false"></textarea></label>' +
+      '<label class="setting">Configuration JSON<textarea class="txt json" id="config-json" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="config-save">Save configuration</button><button class="btn" id="config-catalog">New catalog configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div></div>');
     document.getElementById('config-json').value = JSON.stringify(configuration, null, 2);
     document.getElementById('config-catalog').addEventListener('click', () => openConfigurationEditor(null, stageCatalog, sources));
@@ -891,10 +947,12 @@ function openConfigurationEditor(configuration = null, stageCatalog = [], source
       ' /> Make this the repository default</span></label>'
     : '';
   openModal(editing ? 'Edit configuration' : 'New session configuration',
-    '<p class="muted">Choose the stages for this workflow. Stages run in catalog order. Prerequisites must also be selected; validation failures follow the displayed retry arrows. Production deployment waits for your approval.' +
-    (repository ? ' Add repository-only stages, such as an extra dev or test environment, from Custom stages.' : '') + '</p>' +
+    '<p class="muted">Choose the stages for this workflow; they run in the order shown. Prerequisites must also be selected, failed validations follow the retry arrows, and production deployment waits for your approval.' +
+    (repository ? ' Need a step this list lacks, such as an extra dev or test environment? Add it from Custom stages.' : '') + '</p>' +
     '<label class="setting">Configuration name<input class="txt" id="config-name" maxlength="60" value="' + esc(editing?.name || (configuration?.builtIn ? 'Copy of ' + configuration.name : 'New workflow')) + '" /></label>' +
     scopeField + defaultField +
+    '<div class="picker-head"><h3 style="margin:0">Stages</h3><span class="line"><button class="btn" type="button" id="stages-all">Select all</button>' +
+    '<button class="btn" type="button" id="stages-none">Clear</button></span></div>' +
     '<div class="catalog-picker" id="catalog-picker">' + stageCatalog.map((stage) => {
       const requirements = stage.requires.length
         ? '<small>Requires: ' + stage.requires.map((id) => esc(catalogById.get(id)?.title || id)).join(', ') + '</small>'
@@ -905,13 +963,13 @@ function openConfigurationEditor(configuration = null, stageCatalog = [], source
         : '';
       return '<label class="catalog-option"><input type="checkbox" data-stage-check value="' + esc(stage.id) + '"' +
         (selectedIds.has(stage.id) ? ' checked' : '') + ' /><span><strong>' + esc(stage.title) + '</strong>' +
-        (stage.custom ? '<small>Repository stage</small>' : '') + '<small>' +
+        (stage.custom ? '<small class="tag">Repository stage</small>' : '') + '<small>' +
         esc(stage.summary || stage.instructions) + '</small>' + requirements + retry +
         (stage.manualApproval ? '<small>Manual gate — never dispatched automatically.</small>' : '') + '</span></label>';
     }).join('') + '</div>' +
     '<div id="catalog-validation" class="msg" role="status" aria-live="polite"></div>' +
     '<h3>Flow preview</h3><div id="catalog-preview" class="card"></div>' +
-    '<div class="controls"><div class="line"><button class="btn primary" id="config-save">Save configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div></div>');
+    '<div class="run-controls"><button class="btn primary" id="config-save">Save configuration</button><span class="msg" id="config-msg" aria-live="polite"></span></div>');
   const scopeSelect = document.getElementById('config-scope');
   const defaultBox = document.getElementById('config-default');
   if (scopeSelect && defaultBox) {
@@ -934,12 +992,19 @@ function openConfigurationEditor(configuration = null, stageCatalog = [], source
       }
     }
     const validation = document.getElementById('catalog-validation');
-    validation.textContent = missing.length ? [...new Set(missing)].join(' ') : ids.length ? 'Selection is valid.' : 'Select at least one stage.';
-    validation.className = 'msg' + (missing.length || !ids.length ? ' err' : '');
+    validation.textContent = missing.length ? [...new Set(missing)].join(' ')
+      : ids.length ? ids.length + ' stage' + (ids.length === 1 ? '' : 's') + ' selected.' : 'Select the stages to include.';
+    validation.className = 'msg' + (missing.length ? ' err' : ids.length ? ' ok' : '');
     document.getElementById('catalog-preview').innerHTML = configuredGraph(stageCatalog.filter((stage) => selected.has(stage.id)));
     document.getElementById('config-save').disabled = !ids.length || missing.length > 0;
   };
   document.getElementById('catalog-picker').addEventListener('change', updatePreview);
+  const setAll = (checked) => {
+    document.querySelectorAll('[data-stage-check]').forEach((input) => { input.checked = checked; });
+    updatePreview();
+  };
+  document.getElementById('stages-all').addEventListener('click', () => setAll(true));
+  document.getElementById('stages-none').addEventListener('click', () => setAll(false));
   updatePreview();
   document.getElementById('config-save').addEventListener('click', async () => {
     const message = document.getElementById('config-msg');
@@ -974,13 +1039,14 @@ function configurationCard(configuration, sources) {
       : '<button class="btn" data-config-edit="' + esc(configuration.id) + '">Edit</button> ') +
     (canDefault ? '<button class="btn" data-config-default="' + esc(configuration.id) + '">Set as default</button> ' : '') +
     (configuration.builtIn ? '' : '<button class="btn danger" data-config-delete="' + esc(configuration.id) + '" data-config-scope="' + esc(configuration.scope) + '">Delete</button>');
-  return '<div class="tpl"><div class="thead"><strong>' + esc(configuration.name) + (isDefault ? ' <span class="badge active">default</span>' : '') +
+  return '<div class="tpl' + (isDefault ? ' is-default' : '') + '"><div class="thead"><strong>' + esc(configuration.name) + (isDefault ? ' <span class="badge active">default</span>' : '') +
     '</strong><span>' + buttons + '</span></div>' +
     (configuration.error
       ? '<div class="msg err">Cannot start: ' + esc(configuration.error) + '</div>'
-      : '<div class="detail">Revision ' + configuration.revision + ' · ' + configuration.stages.length + ' stages: ' +
-        configuration.stages.map((stage) => esc(stage.title)).join(' → ') + '</div>' +
-        '<details><summary class="detail">Preview flow graph</summary>' + configuredGraph(configuration.stages) + '</details>') +
+      : '<ul class="stage-chips" aria-label="' + configuration.stages.length + ' stages">' +
+        configuration.stages.map((stage) => '<li' + (stage.custom ? ' class="custom" title="Repository stage"' : '') + '>' + esc(stage.title) + '</li>').join('') + '</ul>' +
+        '<details><summary class="detail">' + configuration.stages.length + ' stages · revision ' + configuration.revision + ' · preview flow graph</summary>' +
+        configuredGraph(configuration.stages) + '</details>') +
     '</div>';
 }
 async function startConfiguration(id) {
@@ -1004,18 +1070,18 @@ async function openConfigurations() {
   try {
     const sources = await api('./configurations');
     const { configurations, stageCatalog = [], repository } = sources;
-    const group = (title, items, empty) => '<h3>' + title + '</h3>' +
+    const group = (title, items, empty) => '<h3>' + title + (items.length ? ' (' + items.length + ')' : '') + '</h3>' +
       (items.length ? items.map((item) => configurationCard(item, sources)).join('') : '<p class="muted">' + empty + '</p>');
     modalBody.innerHTML =
-      '<p class="muted">Start a pinned, ordered workflow in this session. The agent completes one stage at a time; you can edit the flow while it runs.</p>' +
+      '<p class="muted">Pick a configuration to start a pinned, ordered workflow in this session. The agent completes one stage at a time; you can edit the flow while it runs.</p>' +
       (repository
         ? '<div class="notice">Repository configurations are saved in <code>' + esc(repository.file) + '</code>' +
-          (repository.exists ? '' : ' (created when you first save)') + '. Commit it to share them with everyone working in this repository.</div>'
+          (repository.exists ? '' : ' (created when you first save one)') + '. Commit it to share them with everyone working in this repository.</div>'
         : '<div class="notice">This session is not in a git repository, so only personal configurations are available.</div>') +
-      '<div class="controls"><div class="line">' +
-      '<button class="btn primary" id="config-new">New configuration</button>' +
+      '<div class="run-controls">' +
+      '<button class="btn primary" id="config-new">+ New configuration</button>' +
       (repository ? '<button class="btn" id="config-stages">Custom stages (' + (repository.customStages?.length || 0) + ')</button>' : '') +
-      '</div></div>' +
+      '</div>' +
       group('Built-in', configurations.filter((item) => item.builtIn), '') +
       (repository ? group('This repository', configurations.filter((item) => item.scope === 'repository'),
         'No repository configurations yet. Create one, or copy the Default flow, to save it in ' + esc(repository.file) + '.') : '') +
@@ -1072,17 +1138,18 @@ function openCustomStages(sources, editingStage = null) {
       '<div class="detail">After: ' + esc(catalog.find((item) => item.id === stage.after)?.title || 'the start') +
       (stage.retryTargetId ? ' · ↶ On failure: return to ' + esc(catalog.find((item) => item.id === stage.retryTargetId)?.title || stage.retryTargetId) : '') +
       (stage.userInput ? ' · asks you: ' + esc(stage.userInput) : '') + '</div></div>').join('')
-      : '<p class="muted">No custom stages yet.</p>') +
-    '<h3>' + (editingStage ? 'Edit ' + esc(editingStage.title) : 'Add a stage') + '</h3>' +
+      : '<div class="empty"><p class="muted" style="margin:0">No custom stages yet. Add one below.</p></div>') +
+    '<div class="form-card"><h3>' + (editingStage ? 'Edit ' + esc(editingStage.title) : 'Add a stage') + '</h3>' +
     '<label class="setting">Title<input class="txt" id="stage-title" maxlength="120" value="' + esc(editingStage?.title || '') + '" placeholder="Dev env deployment" /></label>' +
-    '<label class="setting">Instructions for the agent<textarea class="txt" id="stage-instructions" maxlength="4000">' + esc(editingStage?.instructions || '') + '</textarea></label>' +
-    '<label class="setting">Completion criterion<textarea class="txt" id="stage-criterion" maxlength="1000">' + esc(editingStage?.completionCriterion || '') + '</textarea></label>' +
+    '<label class="setting">Instructions for the agent<textarea class="txt" id="stage-instructions" rows="3" maxlength="4000" placeholder="Deploy the reviewed change to the dev environment.">' + esc(editingStage?.instructions || '') + '</textarea></label>' +
+    '<label class="setting">Done when<textarea class="txt" id="stage-criterion" rows="2" maxlength="1000" placeholder="The dev deployment is healthy and its version is recorded.">' + esc(editingStage?.completionCriterion || '') + '</textarea></label>' +
     '<label class="setting">Place after<select id="stage-after">' + options(editingStage ? editingStage.after : 'automated-checks', 'At the start') + '</select></label>' +
     '<label class="setting">On failure, return to<select id="stage-retry">' + options(editingStage?.retryTargetId, 'No retry route') + '</select></label>' +
-    '<label class="setting">Question to ask you first (optional)<input class="txt" id="stage-input" maxlength="500" value="' + esc(editingStage?.userInput || '') + '" /></label>' +
-    '<div class="controls"><div class="line"><button class="btn primary" id="stage-save">' + (editingStage ? 'Save stage' : 'Add stage') + '</button>' +
-    (editingStage ? '<button class="btn" id="stage-cancel">Cancel edit</button>' : '') +
-    '<button class="btn" id="stage-back">Back to configurations</button><span class="msg" id="stage-msg" aria-live="polite"></span></div></div>');
+    '<label class="setting">Question to ask you first (optional)<input class="txt" id="stage-input" maxlength="500" value="' + esc(editingStage?.userInput || '') + '" placeholder="Which dev environment should I deploy to?" /></label>' +
+    '<div class="run-controls"><button class="btn primary" id="stage-save">' + (editingStage ? 'Save stage' : 'Add stage') + '</button>' +
+    (editingStage ? '<button class="btn" id="stage-cancel">Cancel edit</button>' : '') + '</div>' +
+    '<span class="msg" id="stage-msg" aria-live="polite"></span></div>' +
+    '<div class="run-controls"><button class="btn" id="stage-back">← Back to configurations</button></div>');
   const fail = (err) => { const m = document.getElementById('stage-msg'); m.textContent = err.message; m.className = 'msg err'; };
   const reload = async (nextEditing = null) => {
     const fresh = await api('./configurations');
@@ -1119,7 +1186,7 @@ async function openRunEditor() {
     if (!run) throw new Error('There is no configured run to edit.');
     openModal('Edit active flow',
       '<p class="muted">Edit instructions, criteria, and unfinished stages. Completed stages and their evidence are immutable. Changes apply before the next stage attempt.</p>' +
-      '<label class="setting">Ordered stages JSON<textarea class="txt" id="run-stages" spellcheck="false"></textarea></label>' +
+      '<label class="setting">Ordered stages JSON<textarea class="txt json" id="run-stages" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="run-edit-save">Apply flow revision</button><span class="msg" id="run-edit-msg" aria-live="polite"></span></div></div>');
     document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion }) => ({
       id, title, instructions, completionCriterion,
