@@ -1,0 +1,211 @@
+// UI tests for the canvas page. Zero dependencies: the inline client script from
+// renderPage() runs in a node:vm context against a minimal fake DOM and a stubbed
+// fetch, so tests can drive the real render, paint, drawer and scope code paths.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { renderPage } from "../canvas-page.mjs";
+import { DEFAULT_SETTINGS } from "../settings.mjs";
+import { setPlan, summarize, updateStep } from "../store.mjs";
+
+function fakeElement(doc, id, dataset = {}) {
+    const listeners = {};
+    return {
+        id, dataset, hidden: false, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+        attributes: {},
+        setAttribute(name, value) { this.attributes[name] = String(value); },
+        getAttribute(name) { return this.attributes[name] ?? null; },
+        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+        fire(type, event = {}) {
+            for (const fn of listeners[type] || []) fn({ target: this, stopPropagation() {}, preventDefault() {}, ...event });
+        },
+        focus() { doc.activeElement = this; },
+        contains(node) { return node === this || node?.parentNode === this; },
+        closest() { return null; },
+        matches() { return false; },
+        querySelectorAll() { return []; },
+        checkValidity() { return true; },
+        get valueAsNumber() { return Number(this.value); },
+    };
+}
+
+// A click target inside `parent` that matches `selector` with the given data-* values.
+function fakeTarget(parent, selector, dataset) {
+    const target = { parentNode: parent, dataset, disabled: false, textContent: "" };
+    target.closest = (sel) => (sel === selector ? target : null);
+    target.matches = (sel) => sel === selector;
+    return target;
+}
+
+async function flush() {
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+async function bootCanvas({ state, sessionFlow = null, dashboard = null, token = "test-token" } = {}) {
+    const html = renderPage(token);
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.equal(scripts.length, 1, "the page has exactly one inline script");
+    const doc = { activeElement: null };
+    const byId = new Map();
+    const byData = (attr) => [...html.matchAll(new RegExp(`<button[^>]*data-${attr}="(\\w+)"`, "g"))]
+        .map((m) => fakeElement(doc, `${attr}-${m[1]}`, { [attr]: m[1] }));
+    const viewButtons = byData("view");
+    const scopeButtons = byData("scope");
+    const docListeners = {};
+    Object.assign(doc, {
+        body: fakeElement(doc, "body"),
+        getElementById(id) {
+            if (!byId.has(id)) {
+                const element = fakeElement(doc, id);
+                const tag = html.match(new RegExp(`<[^>]*\\sid="${id}"[^>]*>`))?.[0] || "";
+                element.hidden = /\shidden[\s/>]/.test(tag);
+                byId.set(id, element);
+            }
+            return byId.get(id);
+        },
+        querySelectorAll(selector) {
+            if (selector === "[data-view]") return viewButtons;
+            if (selector === "[data-scope]") return scopeButtons;
+            return [];
+        },
+        addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+        fire(type, event = {}) { for (const fn of docListeners[type] || []) fn({ stopPropagation() {}, preventDefault() {}, ...event }); },
+        contains() { return true; },
+    });
+    const requests = [];
+    const intervals = [];
+    const respond = (body, status = 200) => {
+        const text = JSON.stringify(body);
+        return { ok: status < 400, status, text: async () => text, json: async () => JSON.parse(text) };
+    };
+    const fetch = async (path, opts = {}) => {
+        requests.push({ path, method: opts.method || "GET", headers: opts.headers || {}, body: opts.body ? JSON.parse(opts.body) : null });
+        if (path === "./state") return respond(state);
+        if (path === "./session-flow") return respond(sessionFlow);
+        if (path.startsWith("./dashboard")) return respond(dashboard);
+        return respond({});
+    };
+    const context = vm.createContext({
+        document: doc, fetch, console,
+        setInterval: (fn, ms) => { intervals.push(ms); return intervals.length; },
+        setTimeout: () => 0,
+        getSelection: () => null,
+    });
+    context.window = context;
+    vm.runInContext(scripts[0][1], context);
+    await flush();
+    const evaluate = (expression) => vm.runInContext(expression, context);
+    return { html, doc, el: (id) => doc.getElementById(id), viewButtons, scopeButtons, requests, intervals, evaluate };
+}
+
+const stateOf = (mission, settings = {}) => ({
+    ...summarize(mission),
+    settings: { ...DEFAULT_SETTINGS, ...settings },
+    decisionTimeouts: [],
+    recommendedOptionDeadline: null,
+});
+const plan = () => {
+    let s = setPlan(null, { mission: "Ship <b>feature</b>", steps: ["Design", "Build <img src=x>", "Test"] });
+    s = updateStep(s, { step: 1, status: "done", evidence: "Approved" });
+    return updateStep(s, { step: 2, status: "active" });
+};
+
+test("the client script boots, polls ./state with the token and renders the current mission escaped", async () => {
+    const page = await bootCanvas({ state: stateOf(plan()) });
+    const state = page.requests.find((r) => r.path === "./state");
+    assert.equal(state.headers["X-Session-Factory-Token"], "test-token");
+    assert.deepEqual(page.intervals, [1500, 1000, 1500, 5000, 30000]);
+    const root = page.el("root").innerHTML;
+    assert.match(root, /<h1>Current Mission<\/h1>/);
+    assert.match(root, /Ship &lt;b&gt;feature&lt;\/b&gt;/);
+    assert.match(root, /Build &lt;img src=x&gt;/);
+    assert.doesNotMatch(root, /<img src=x>/);
+    assert.match(root, /<ol>[\s\S]*data-step="1"[\s\S]*data-step="2"[\s\S]*data-step="3"/);
+    assert.match(root, /class="clickable done"[\s\S]*class="clickable active"/);
+    assert.match(root, /Evidence: Approved/);
+    assert.equal(page.el("settings-status").textContent, "");
+    assert.equal(page.el("recommended-timeout").disabled, false);
+    assert.equal(String(page.el("recommended-timeout").value), String(DEFAULT_SETTINGS.recommendedOptionTimeoutSeconds));
+});
+
+test("the default view setting selects the graph, and the toolbar switches to the timeline", async () => {
+    const page = await bootCanvas({ state: stateOf(plan(), { defaultView: "graph" }) });
+    const pressed = () => page.viewButtons.filter((b) => b.attributes["aria-pressed"] === "true").map((b) => b.dataset.view);
+    assert.deepEqual(pressed(), ["graph"]);
+    assert.match(page.el("root").innerHTML, /<div class="flow" aria-label="Session Flow graph">/);
+    assert.match(page.el("root").innerHTML, /STEP 2/);
+    page.viewButtons.find((b) => b.dataset.view === "timeline").fire("click");
+    assert.deepEqual(pressed(), ["timeline"]);
+    assert.match(page.el("root").innerHTML, /<div class="tl" aria-label="Timeline">/);
+    assert.doesNotMatch(page.el("root").innerHTML, /class="flow"/);
+});
+
+test("clicking a step opens the details drawer, Ask Copilot posts to ./ask, and Escape closes it", async () => {
+    const page = await bootCanvas({ state: stateOf(plan()) });
+    const root = page.el("root");
+    assert.match(root.innerHTML, /data-step="2"/);
+    root.fire("click", { target: fakeTarget(root, "[data-step]", { step: "2" }) });
+    assert.equal(page.el("drawer").hidden, false);
+    assert.equal(page.el("drawer-title").textContent, "Step 2");
+    assert.match(page.el("drawer-info").innerHTML, /Build &lt;img src=x&gt;/);
+    assert.match(page.el("drawer-info").innerHTML, /badge active/);
+    assert.match(page.el("drawer-controls").innerHTML, /data-ask="verify" data-ask-step="2"/);
+    const controls = page.el("drawer-controls");
+    const button = fakeTarget(controls, "[data-ask]", { ask: "verify", askStep: "2" });
+    controls.fire("click", { target: button });
+    await flush();
+    const ask = page.requests.find((r) => r.path === "./ask");
+    assert.deepEqual({ method: ask.method, body: ask.body }, { method: "POST", body: { action: "verify", step: 2 } });
+    assert.equal(button.textContent, "Sent ✓");
+    page.doc.fire("keydown", { key: "Escape" });
+    assert.equal(page.el("drawer").hidden, true);
+    assert.equal(page.evaluate("selected"), null);
+});
+
+test("an empty session offers templates instead of a plan", async () => {
+    const page = await bootCanvas({ state: stateOf(null, { autoMissionFlow: false }) });
+    const root = page.el("root").innerHTML;
+    assert.match(root, /No mission yet/);
+    assert.match(root, /data-open-templates/);
+    assert.doesNotMatch(root, /<ol>/);
+});
+
+test("All Sessions fetches the dashboard and nests child sessions under their parent", async () => {
+    const at = "2025-01-01T10:00:00Z";
+    const session = (id, name, extra = {}) => ({
+        id, name, mission: name + " mission", updatedAt: at, progress: { done: 1, total: 2 }, activeStep: null, ...extra,
+    });
+    const dashboard = {
+        scannedAt: at,
+        sessions: [session("a", "Parent", { children: ["b"], current: true }), session("b", "Child <x>", { stalled: true })],
+    };
+    const page = await bootCanvas({ state: stateOf(plan()), dashboard });
+    page.scopeButtons.find((b) => b.dataset.scope === "dashboard").fire("click");
+    await flush();
+    assert.ok(page.requests.some((r) => r.path === "./dashboard?force=1"));
+    assert.equal(page.el("view-seg").hidden, true);
+    const root = page.el("root").innerHTML;
+    assert.match(root, /<h1>All Sessions<\/h1>/);
+    assert.match(root, /2 sessions with a mission flow/);
+    assert.match(root, /1 stalled/);
+    assert.match(root, /class="card current"[\s\S]*Parent[\s\S]*class="nest"[\s\S]*↳ Child &lt;x&gt;/);
+    assert.match(root, /data-open-session="b"/);
+});
+
+test("pure render helpers: escaping, durations, timeline and configured retry routes", async () => {
+    const { evaluate } = await bootCanvas({ state: stateOf(null) });
+    assert.equal(evaluate(`esc('<a href="x">\\'&')`), "&lt;a href=&quot;x&quot;&gt;&#39;&amp;");
+    assert.equal(evaluate("duration('2025-01-01T10:00:00Z', '2025-01-01T10:00:20Z')"), "<1m");
+    assert.equal(evaluate("duration('2025-01-01T10:00:00Z', '2025-01-01T11:05:00Z')"), "1h 5m");
+    assert.equal(evaluate("duration('2025-01-01T10:00:00Z', '2025-01-03T11:00:00Z')"), "2d 1h");
+    assert.equal(evaluate("timelineView([{ number: 1, title: 'x', status: 'pending' }], 'Nothing <yet>')"),
+        '<p class="muted">Nothing &lt;yet&gt;</p>');
+    const graph = evaluate(`configuredGraph([
+        { id: 'build', title: 'Build', status: 'done', evidence: 'ok' },
+        { id: 'test', title: 'Test', status: 'active', retryTargetId: 'build', lastFailure: { evidence: 'red' } },
+    ], 'test', [{ fromStageId: 'test' }])`);
+    assert.match(graph, /Failed 1 time; retry path active/);
+    assert.match(graph, /On failure, <strong>Test<\/strong> returns to <strong>Build<\/strong> · 1 retry recorded/);
+    assert.match(graph, /Last failure: red/);
+    assert.equal(evaluate("configuredGraph([])"), '<p class="muted">Select stages to preview the flow.</p>');
+});

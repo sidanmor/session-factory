@@ -1,0 +1,152 @@
+// Views: activity, step details, nested sessions, list, graph, configured graph and timeline.
+// Browser-side script fragment (inline <script> of the canvas page). All fragments share
+// one global scope in the browser, so they may reference each other's declarations.
+// Moved verbatim from canvas-page.mjs; the text is concatenated by renderPage() in order.
+
+export const VIEWS_SCRIPT = `function activityList(s) {
+  const items = (s.activity || []).slice(-12).reverse().map((a) =>
+    '<li><span class="muted">' + esc(time(a.at)) + '</span><span class="kind">' + esc(a.kind) + '</span>' + esc(a.text) + '</li>').join('');
+  return '<h2>Activity</h2><ul class="activity">' + (items || '<li class="muted">No activity yet.</li>') + '</ul>';
+}
+function pageHead(title, extras = '', actions = '') {
+  return '<div class="page-head"><div class="title-line"><h1>' + title + '</h1>' + extras + '</div>' +
+    (actions ? '<div class="actions">' + actions + '</div>' : '') + '</div>';
+}
+function stepMeta(st) {
+  const bits = [];
+  if (st.startedAt) bits.push('⏱ ' + duration(st.startedAt, st.finishedAt) + (st.finishedAt ? '' : ' so far'));
+  const a = st.artifacts || {};
+  if (a.files?.length) bits.push(a.files.length + ' file' + (a.files.length === 1 ? '' : 's'));
+  if (a.commits?.length) bits.push(a.commits.length + ' commit' + (a.commits.length === 1 ? '' : 's'));
+  if (a.links?.length) bits.push(a.links.length + ' link' + (a.links.length === 1 ? '' : 's'));
+  if (st.children?.length) bits.push(st.children.length + ' nested session' + (st.children.length === 1 ? '' : 's'));
+  if (waitingOnChild(st)) bits.push('<span class="badge waiting">waiting on child</span>');
+  if ((st.idleTurns || 0) >= 3 && st.status === 'active') bits.push('<span class="badge stalled">stalled</span>');
+  return bits.length ? '<div class="meta">' + bits.join('<span>·</span>') + '</div>' : '';
+}
+function stepDetail(st) {
+  return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
+    (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '') + stepMeta(st) +
+    (st.children || []).map(childLine).join('');
+}
+
+// ---- Nested sessions ----
+// Recorded links (name, createdAt, lastReportAt) merged with the live summary
+// the server reads from the child's own session folder.
+function childInfo(c) {
+  const live = (lastState?.nested || {})[c.id];
+  return { ...c, ...(live || {}), name: live?.name || c.name || 'Nested session', status: live ? live.status : 'unavailable' };
+}
+function childBadge(status) {
+  return '<span class="badge ' + esc(status) + '">' + (status === 'unavailable' ? 'no flow here' : esc(status)) + '</span>';
+}
+function childLine(c) {
+  const x = childInfo(c);
+  return '<div class="child" title="' + esc(x.id) + '"><span class="cname">↳ ' + esc(x.name) + '</span>' +
+    (x.progress ? '<span>' + x.progress.done + '/' + x.progress.total + '</span>' : '') + childBadge(x.status) +
+    (x.lastReportAt ? '<span class="muted">reported ' + esc(time(x.lastReportAt)) + '</span>' : '') +
+    '<button type="button" class="btn open-btn" data-open-session="' + esc(x.id) + '" aria-label="Open nested session ' + esc(x.name) + '">Open ↗</button></div>';
+}
+function waitingOnChild(st) {
+  return !['done', 'skipped'].includes(st.status) && (st.children || []).some((c) => childInfo(c).status === 'running');
+}
+function childRow(c) {
+  const x = childInfo(c);
+  const status = { running: 'active', done: 'done', blocked: 'blocked' }[x.status] || 'pending';
+  return { id: c.id, number: '', title: '↳ ' + x.name, status, clickable: false, child: true,
+    start: c.createdAt, end: x.status === 'running' ? null : (x.updatedAt || c.lastReportAt || c.createdAt) };
+}
+function nestedStrip(s) {
+  const unattached = s.children || [];
+  const unlinked = (s.unlinkedChildren || []).map((id) => ({ id }));
+  const parent = s.parent?.sessionId
+    ? '<div class="muted">Nested session of <button type="button" class="btn open-btn" data-open-session="' + esc(s.parent.sessionId) + '" aria-label="Open parent session">parent session ↗</button></div>'
+    : '';
+  if (!unattached.length && !unlinked.length) return parent;
+  return parent + '<h2>Nested sessions</h2><div class="strip">' + unattached.map(childLine).join('') +
+    (unlinked.length ? unlinked.map(childLine).join('') + '<div class="muted">Linked by the child session only.</div>' : '') + '</div>';
+}
+function clickAttrs(st, mission) {
+  if (st.clickable === false) return '';
+  return ' class="clickable" tabindex="0" role="button" data-step="' + st.number + '"' + (mission !== undefined ? ' data-mission="' + mission + '"' : '') +
+    ' aria-label="Open details for step ' + st.number + ': ' + esc(st.title) + '"';
+}
+function listView(s, detail = stepDetail, mission) {
+  return '<ol>' + s.steps.map((st) => {
+    const attrs = clickAttrs(st, mission);
+    return '<li' + (attrs ? attrs.replace('class="clickable"', 'class="clickable ' + esc(st.status) + '"') : ' class="' + esc(st.status) + '"') + '><span class="muted">' + st.number + '.</span>' +
+      '<div style="flex:1"><div class="title">' + esc(st.title) + '</div>' + detail(st) +
+      '</div><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></li>';
+  }).join('') + '</ol>';
+}
+function graphView(s, detail = stepDetail, endLabel = 'Mission complete', mission) {
+  const allDone = s.progress.total > 0 && s.progress.done === s.progress.total;
+  const parts = ['<div class="node terminal done" aria-label="Start">Start</div>'];
+  s.steps.forEach((st, i) => {
+    const reached = i === 0 || ['done', 'skipped'].includes(s.steps[i - 1].status);
+    const attrs = clickAttrs(st, mission);
+    parts.push('<div class="edge ' + (reached ? 'done' : 'todo') + '" aria-hidden="true"></div>');
+    parts.push('<div' + (attrs ? attrs.replace('class="clickable"', 'class="clickable node ' + esc(st.status) + '"') : ' class="node ' + esc(st.status) + '"') + '>' +
+      '<div class="nhead"><span class="num">STEP ' + st.number + '</span><span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span></div>' +
+      '<div class="ntitle">' + esc(st.title) + '</div>' + detail(st) + '</div>');
+  });
+  parts.push('<div class="edge ' + (allDone ? 'done' : 'todo') + '" aria-hidden="true"></div>');
+  parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '">' + endLabel + (allDone ? ' ✓' : '') + '</div>');
+  return '<div class="flow" aria-label="Session Flow graph">' + parts.join('') + '</div>';
+}
+function configuredGraph(stages, currentStageId = null, retryHistory = []) {
+  if (!stages?.length) return '<p class="muted">Select stages to preview the flow.</p>';
+  const byId = new Map(stages.map((stage) => [stage.id, stage]));
+  const parts = ['<div class="node terminal done">Start</div>'];
+  stages.forEach((stage, index) => {
+    const status = stage.manualApproval && stage.dispatchState === 'approval' ? 'awaiting' : (stage.status || 'pending');
+    const edgeDone = index === 0 || stages[index - 1].status === 'done';
+    const failures = (retryHistory || []).filter((entry) => entry.fromStageId === stage.id).length;
+    parts.push('<div class="wf-edge' + (edgeDone ? ' done' : '') + '" aria-hidden="true"></div>');
+    parts.push('<div class="wf-node ' + esc(status) + '">' +
+      '<div class="wf-head"><strong>' + esc(stage.title) + '</strong><span class="badge ' + esc(status === 'awaiting' ? 'pending' : status) + '">' +
+      esc(status === 'awaiting' ? 'awaiting approval' : status) + '</span></div>' +
+      (stage.summary ? '<div class="detail">' + esc(stage.summary) + '</div>' : '') +
+      (stage.id === currentStageId ? '<div class="detail">Current attempt ' + Number(stage.attempt || 0) +
+        (stage.dispatchRevision ? ' · flow revision ' + stage.dispatchRevision : '') + '</div>' : '') +
+      (failures ? '<div class="detail">Failed ' + failures + ' time' + (failures === 1 ? '' : 's') + '; retry path active.</div>' : '') +
+      (stage.status === 'done' && stage.evidence ? '<div class="evidence ok">✓ ' + esc(stage.evidence) + '</div>' : '') +
+      (stage.status !== 'done' && stage.lastFailure ? '<div class="evidence fail">Last failure: ' + esc(stage.lastFailure.evidence) + '</div>' : '') +
+      '</div>');
+  });
+  parts.push('<div class="wf-edge" aria-hidden="true"></div><div class="node terminal">End</div>');
+  const routes = stages.filter((stage) => stage.retryTargetId && byId.has(stage.retryTargetId)).map((stage) => {
+    const target = byId.get(stage.retryTargetId);
+    const failures = (retryHistory || []).filter((entry) => entry.fromStageId === stage.id);
+    return '<div class="retry-path' + (failures.length ? ' failed' : '') + '"><span class="retry-arrow" aria-hidden="true">↶</span>' +
+      '<span>On failure, <strong>' + esc(stage.title) + '</strong> returns to <strong>' + esc(target.title) + '</strong>' +
+      (target.manualApproval ? ' after user approval' : '') + (failures.length ? ' · ' + failures.length + ' retry' + (failures.length === 1 ? '' : 'ies') + ' recorded' : '') +
+      '</span></div>';
+  }).join('');
+  return '<div class="configured-flow" aria-label="Configured session flow graph">' + parts.join('') +
+    (routes ? '<div class="retry-paths"><h3 style="margin:0 0 4px">Failure and retry routes</h3>' + routes + '</div>' : '') + '</div>';
+}
+// rows: [{ number, title, status, start, end, mission? }]
+function timelineView(rows, emptyText) {
+  const started = rows.filter((r) => r.start);
+  if (!started.length) return '<p class="muted">' + esc(emptyText) + '</p>';
+  const now = Date.now();
+  const t0 = Math.min(...started.map((r) => +new Date(r.start)));
+  const t1 = Math.max(now, ...started.map((r) => +new Date(r.end || now)));
+  const span = Math.max(1, t1 - t0);
+  const body = rows.map((r) => {
+    let bar = '<span class="muted" style="font-size:11px">' + (['done', 'skipped'].includes(r.status) ? 'no timing recorded' : 'not started') + '</span>';
+    if (r.start) {
+      const left = ((+new Date(r.start) - t0) / span) * 100;
+      const width = ((+new Date(r.end || now) - +new Date(r.start)) / span) * 100;
+      bar = '<div class="tl-track"><div class="tl-bar ' + esc(r.status) + '" style="left:' + left.toFixed(2) + '%;width:' + Math.max(0.8, width).toFixed(2) +
+        '%" title="' + esc(stamp(r.start)) + ' → ' + esc(r.end ? stamp(r.end) : 'now') + ' (' + esc(duration(r.start, r.end)) + ')"></div></div>';
+    }
+    const attrs = r.clickable === false ? ' class="tl-row' + (r.child ? ' tl-child' : '') + '"' : clickAttrs(r, r.mission).replace('class="clickable"', 'class="clickable tl-row"');
+    return '<div' + attrs + '><div class="tl-label">' + (r.child ? '' : '<span class="muted">' + r.number + '.</span> ') + esc(r.title) +
+      (r.child && r.id ? ' <button type="button" class="btn open-btn" data-open-session="' + esc(r.id) + '" aria-label="Open nested session ' + esc(r.title.replace(/^↳ /, '')) + '">Open ↗</button>' : '') +
+      (r.start ? ' <span class="muted">' + esc(duration(r.start, r.end)) + '</span>' : '') + '</div>' + bar + '</div>';
+  }).join('');
+  return '<div class="tl" aria-label="Timeline">' + body + '</div><div class="tl-axis"><span>' + esc(stamp(new Date(t0).toISOString())) + '</span><span>now</span></div>';
+}
+`;
