@@ -200,6 +200,8 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .tpl .thead { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
   .tpl .thead > span:last-child { display: flex; gap: 6px; flex-wrap: wrap; }
   .tpl details { margin-top: 4px; }
+  .hist-diff { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+  .hist-diff .hist-add { color: var(--ok); } .hist-diff .hist-del { color: var(--blocked); }
   .stage-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; padding: 0; list-style: none; }
   .stage-chips li { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; background: var(--surface); border: 1px solid var(--border); }
   .stage-chips li.custom { border-color: color-mix(in srgb, var(--warn) 60%, transparent); }

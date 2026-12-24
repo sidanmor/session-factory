@@ -7,7 +7,7 @@ import vm from "node:vm";
 import { renderPage } from "../canvas-page.mjs";
 import { validateState } from "../schema.mjs";
 import { DEFAULT_SETTINGS } from "../settings.mjs";
-import { recordCompletionSignals, recordToolActivity, setPlan, summarize, summarizeSession, updateStep } from "../store.mjs";
+import { planHistory, recordCompletionSignals, recordToolActivity, setPlan, summarize, summarizeSession, updateStep } from "../store.mjs";
 
 function fakeElement(doc, id, dataset = {}) {
     const listeners = {};
@@ -42,7 +42,7 @@ async function flush() {
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHistory = null, token = "test-token" } = {}) {
+async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHistory = null, planHistory = null, token = "test-token" } = {}) {
     const html = renderPage(token);
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1, "the page has exactly one inline script");
@@ -86,6 +86,7 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
         if (path.startsWith("./dashboard")) return respond(dashboard);
         if (path === "./run?history=1") return respond(runHistory);
         if (path === "./run" && opts.method === "POST") return respond(state);
+        if (path === "./plan-history") return respond(opts.method === "POST" ? state : planHistory);
         return respond({});
     };
     const context = vm.createContext({
@@ -98,7 +99,7 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
     vm.runInContext(scripts[0][1], context);
     await flush();
     const evaluate = (expression) => vm.runInContext(expression, context);
-    return { html, doc, el: (id) => doc.getElementById(id), viewButtons, scopeButtons, requests, intervals, evaluate };
+    return { html, doc, el: (id) => doc.getElementById(id), viewButtons, scopeButtons, requests, intervals, evaluate, context };
 }
 
 const stateOf = (mission, settings = {}) => ({
@@ -128,6 +129,25 @@ test("canvas renders escaped sub-steps and their counts in all views before work
             assert.match(html, /<span class="badge pending">pending<\/span>/);
         }
     }
+});
+
+test("Plan history lists escaped revision diffs and restores the selected revision", async () => {
+    let s = setPlan(null, { mission: "Ship", steps: [{ title: "Build", subSteps: ["Compile"] }, "Test"] });
+    s = setPlan(s, { mission: "Ship", steps: [{ title: "Build", subSteps: ["Compile", "Sign <x>"] }, "Test"] }, undefined, { source: "user" });
+    const page = await bootCanvas({ state: stateOf(s), planHistory: planHistory(s) });
+    page.el("plan-history-btn").fire("click");
+    await flush();
+    const body = page.el("modal-body");
+    assert.match(body.innerHTML, /Revision 2 <span class="badge active">current<\/span>/);
+    assert.match(body.innerHTML, /You \(canvas\)/);
+    assert.match(body.innerHTML, /\+ Added: Build › Sign &lt;x&gt;/);
+    assert.match(body.innerHTML, /data-hist-restore="1"/);
+    assert.doesNotMatch(body.innerHTML, /data-hist-restore="2"/);
+    page.context.histTarget = fakeTarget(body, "[data-hist-restore]", { histRestore: "1" });
+    page.evaluate("modalBody.onclick({ target: histTarget })");
+    await flush();
+    assert.deepEqual(page.requests.find((r) => r.path === "./plan-history" && r.method === "POST")?.body,
+        { action: "restore", revision: 1 });
 });
 
 test("Session Factory opens history, compares runs and replays the selected source", async () => {

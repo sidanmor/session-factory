@@ -17,6 +17,7 @@ export function bodyMarkup() {
   <button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
   <div class="tb-actions">
   <button class="icon" id="templates-btn" title="Mission templates" aria-label="Mission templates">Templates</button>
+  <button class="icon" id="plan-history-btn" title="Plan history" aria-label="Plan history">History</button>
   <button class="icon" id="configurations-btn" title="Session configurations" aria-label="Session configurations">Configurations</button>
   <button class="icon" id="export-btn" title="Export the flow" aria-label="Export the flow">Export</button>
   <button class="icon gear" id="gear" title="Session Factory settings" aria-label="Session Factory settings" aria-haspopup="true" aria-expanded="false" aria-controls="panel">⚙</button>

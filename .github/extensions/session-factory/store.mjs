@@ -9,6 +9,9 @@ import {
     MAX_ACTIVITY,
     MAX_FINISHED_RUNS,
     FINISHED_RUN_STATUSES,
+    MAX_PLAN_HISTORY,
+    MAX_RETIRED_STEPS,
+    PLAN_CHANGE_SOURCES,
     SCHEMA_VERSION,
     STATE_VERSION,
     STEP_STATUSES,
@@ -237,6 +240,238 @@ function touchPlan(state, text, now) {
     addActivity(state, "plan", text, now);
 }
 
+// ---- Plan history ----
+// Every plan-changing mutation appends a compact revision (mission, steps with
+// status/evidence/note, blocker, who changed it and when) plus the diff from
+// the previous revision. Undo and restore are themselves new revisions, so the
+// history is append-only apart from the size bound.
+
+export { MAX_PLAN_HISTORY, MAX_RETIRED_STEPS, PLAN_CHANGE_SOURCES };
+const MAX_PRIOR_EVIDENCE = 5;
+
+function stepSnapshot(s) {
+    const snap = { title: s.title, status: s.status };
+    if (s.evidence) snap.evidence = s.evidence;
+    if (s.note) snap.note = s.note;
+    if (Array.isArray(s.subSteps)) snap.subSteps = s.subSteps.map(stepSnapshot);
+    return snap;
+}
+
+function planSnapshot(state) {
+    return {
+        mission: state.mission,
+        steps: state.steps.map(stepSnapshot),
+        blocker: state.blocker ? { step: state.blocker.step ?? null, reason: state.blocker.reason } : null,
+    };
+}
+
+// Compare two step lists, recursing one level into sub-steps; sub-step entries
+// are labelled "Parent › Sub-step".
+function diffStepLists(prevSteps, nextSteps, diff, prefix = "") {
+    const label = (title) => prefix + title;
+    const prevByKey = new Map(prevSteps.map((s, i) => [s.title.toLowerCase(), { ...s, index: i }]));
+    const nextKeys = new Set(nextSteps.map((s) => s.title.toLowerCase()));
+    const removedAt = new Map(prevSteps.map((s, i) => [i, s]).filter(([, s]) => !nextKeys.has(s.title.toLowerCase())));
+    const matched = [];
+    const compare = (old, step) => {
+        if (old.status !== step.status) diff.statusChanged.push({ title: label(step.title), from: old.status, to: step.status });
+        if (!prefix) diffStepLists(old.subSteps ?? [], step.subSteps ?? [], diff, `${step.title} › `);
+    };
+    nextSteps.forEach((step, i) => {
+        const old = prevByKey.get(step.title.toLowerCase());
+        if (old) {
+            if (old.title !== step.title) diff.renamed.push({ from: label(old.title), to: label(step.title) });
+            compare(old, step);
+            matched.push(old.index);
+            return;
+        }
+        const replaced = removedAt.get(i);
+        if (replaced) {
+            removedAt.delete(i);
+            diff.renamed.push({ from: label(replaced.title), to: label(step.title) });
+            compare(replaced, step);
+            return;
+        }
+        diff.added.push(label(step.title));
+    });
+    diff.removed.push(...[...removedAt.values()].map((s) => label(s.title)));
+    if (matched.some((index, i) => i > 0 && index < matched[i - 1])) diff.reordered = true;
+}
+
+/**
+ * Describe how a plan changed between two snapshots: mission text, added,
+ * removed and renamed steps and sub-steps (a removed and an added entry at the
+ * same position count as a rename), status changes, reordering and blocker changes.
+ */
+export function diffPlans(before, after) {
+    const diff = {
+        mission: null,
+        added: [],
+        removed: [],
+        renamed: [],
+        statusChanged: [],
+        reordered: false,
+        blocker: null,
+    };
+    if ((before?.mission ?? null) !== (after?.mission ?? null)) {
+        diff.mission = { from: before?.mission ?? null, to: after?.mission ?? null };
+    }
+    diffStepLists(before?.steps ?? [], after?.steps ?? [], diff);
+    const blockerKey = (b) => (b ? `${b.step ?? ""}|${b.reason}` : "");
+    if (blockerKey(before?.blocker) !== blockerKey(after?.blocker)) {
+        diff.blocker = { from: before?.blocker ?? null, to: after?.blocker ?? null };
+    }
+    return diff;
+}
+export function isEmptyDiff(diff) {
+    return !diff.mission && !diff.blocker && !diff.reordered
+        && [diff.added, diff.removed, diff.renamed, diff.statusChanged].every((list) => list.length === 0);
+}
+
+function sameSnapshot(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Append a revision for `state` (already mutated). `before` is the plan the
+ * change started from; when it has steps but no history yet (sessions created
+ * before history existed) it is recorded first as a baseline revision.
+ */
+function recordRevision(state, before, { source = "agent", action, summary }, now) {
+    const history = (state.planHistory ??= []);
+    if (history.length === 0 && before?.steps?.length) {
+        state.planRevision = 1;
+        history.push({
+            revision: 1,
+            at: before.updatedAt ?? now,
+            source: "system",
+            action: "baseline",
+            summary: "Plan before history tracking",
+            ...planSnapshot(before),
+            diff: null,
+        });
+    }
+    const snapshot = planSnapshot(state);
+    const latest = history.at(-1);
+    if (latest && sameSnapshot(planSnapshot(latest), snapshot)) return;
+    const revision = (state.planRevision ?? latest?.revision ?? 0) + 1;
+    state.planRevision = revision;
+    history.push({
+        revision,
+        at: now,
+        source: PLAN_CHANGE_SOURCES.includes(source) ? source : "agent",
+        action,
+        summary,
+        ...snapshot,
+        diff: latest ? diffPlans(latest, snapshot) : null,
+    });
+    if (history.length > MAX_PLAN_HISTORY) history.splice(0, history.length - MAX_PLAN_HISTORY);
+}
+
+/** Newest-first plan history for the canvas, marking which revision is current. */
+export function planHistory(state) {
+    const history = state?.planHistory ?? [];
+    const current = history.at(-1)?.revision ?? null;
+    return {
+        current,
+        revisions: [...history].reverse().map((entry) => ({ ...entry, isCurrent: entry.revision === current })),
+        retiredSteps: state?.retiredSteps ?? [],
+    };
+}
+
+function retireStep(state, step, revision, now, parentTitle = null) {
+    const keep = step.evidence || step.note || step.artifacts || step.children?.length || step.priorEvidence?.length;
+    if (!keep) return;
+    const list = (state.retiredSteps ??= []);
+    const { subSteps, ...rest } = structuredClone(step);
+    list.push({ ...rest, ...(parentTitle ? { parentTitle } : {}), retiredAt: now, retiredByRevision: revision });
+    if (list.length > MAX_RETIRED_STEPS) list.splice(0, list.length - MAX_RETIRED_STEPS);
+}
+
+// Rebuild a step list from a revision snapshot, keeping each matching step's
+// recorded data and retiring dropped steps that carried evidence.
+function restoreSteps(state, currentSteps, snapshots, revision, now, parentTitle = null) {
+    const current = new Map(currentSteps.map((s) => [s.title.toLowerCase(), s]));
+    const kept = new Set();
+    const steps = snapshots.map((snap) => {
+        const key = snap.title.toLowerCase();
+        const old = current.get(key);
+        kept.add(key);
+        const step = old ? { ...old } : { updatedAt: now };
+        step.title = snap.title;
+        if (old?.evidence && old.evidence !== snap.evidence) {
+            step.priorEvidence = [
+                ...(old.priorEvidence ?? []),
+                { evidence: old.evidence, status: old.status, at: now, revision },
+            ].slice(-MAX_PRIOR_EVIDENCE);
+        }
+        if (!old || old.status !== snap.status) step.updatedAt = now;
+        step.status = snap.status;
+        if (snap.evidence) step.evidence = snap.evidence;
+        else delete step.evidence;
+        if (snap.note) step.note = snap.note;
+        else delete step.note;
+        if (snap.status === "done" || snap.status === "skipped") step.finishedAt ??= now;
+        else delete step.finishedAt;
+        if (snap.status !== "active" && snap.status !== "done") delete step.signals;
+        if (parentTitle === null) {
+            step.idleTurns = 0;
+            if (Array.isArray(snap.subSteps)) {
+                step.subSteps = restoreSteps(state, old?.subSteps ?? [], snap.subSteps, revision, now, snap.title);
+            } else {
+                for (const sub of old?.subSteps ?? []) retireStep(state, sub, revision, now, snap.title);
+                delete step.subSteps;
+            }
+        }
+        return step;
+    });
+    for (const [key, step] of current) {
+        if (kept.has(key)) continue;
+        retireStep(state, step, revision, now, parentTitle);
+        for (const sub of step.subSteps ?? []) retireStep(state, sub, revision, now, step.title);
+    }
+    return steps;
+}
+
+/**
+ * Restore the plan to an earlier revision as a new revision. Steps keep their
+ * recorded artifacts, nested sessions and timing; evidence that the restored
+ * revision would drop is kept in `priorEvidence`, and steps that disappear are
+ * kept in `retiredSteps`, so restoring never loses evidence.
+ */
+export function restorePlanRevision(prev, revision, now = new Date().toISOString(), meta = {}) {
+    const history = prev?.planHistory ?? [];
+    const target = history.find((entry) => entry.revision === Number(revision));
+    if (!target) throw new MissionFlowError(`Plan revision ${revision} is not in the history.`);
+    const latest = history.at(-1);
+    if (target === latest) throw new MissionFlowError(`Revision ${target.revision} is already the current plan.`);
+    const state = clone(prev);
+    const nextRevision = (state.planRevision ?? latest.revision) + 1;
+    state.mission = target.mission;
+    state.steps = restoreSteps(state, state.steps, target.steps, nextRevision, now);
+    const blockedStep = target.blocker?.step ? state.steps[target.blocker.step - 1] : null;
+    state.blocker = target.blocker && (!target.blocker.step || blockedStep)
+        ? { step: target.blocker.step ?? null, reason: target.blocker.reason, since: now }
+        : null;
+    const actives = state.steps.filter((s) => s.status === "active");
+    for (const s of actives.slice(1)) s.status = "pending";
+    if (actives[0]) startTiming(state, actives[0], now);
+    const action = meta.action === "undo" ? "undo" : "restore";
+    const summary = action === "undo"
+        ? `Undid revision ${latest.revision} (back to revision ${target.revision})`
+        : `Restored revision ${target.revision}`;
+    touchPlan(state, summary, now);
+    recordRevision(state, prev, { source: meta.source ?? "user", action, summary }, now);
+    return state;
+}
+
+/** Undo the latest plan change by restoring the revision before it. */
+export function undoPlanChange(prev, now = new Date().toISOString(), meta = {}) {
+    const history = prev?.planHistory ?? [];
+    if (history.length < 2) throw new MissionFlowError("There is no earlier plan revision to undo to.");
+    return restorePlanRevision(prev, history.at(-2).revision, now, { ...meta, action: "undo" });
+}
+
 function stepIndex(state, stepNumber) {
     const n = Number(stepNumber);
     if (!Number.isInteger(n) || n < 1 || n > state.steps.length) {
@@ -273,7 +508,7 @@ export function planStep(input) {
  * title matches an existing step (case-insensitive) keep their status,
  * evidence and note, so replanning never silently un-completes work.
  */
-export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString()) {
+export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString(), meta = {}) {
     const planned = (steps ?? []).map(planStep).filter((s) => s.title);
     if (!oneLine(mission, 500)) throw new MissionFlowError("mission must be a non-empty string.");
     if (planned.length === 0) throw new MissionFlowError("steps must contain at least one non-empty step.");
@@ -316,11 +551,13 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     const actives = state.steps.filter((s) => s.status === "active");
     for (const s of actives.slice(1)) s.status = "pending";
     if (actives[0]) startTiming(state, actives[0], now);
-    touchPlan(
-        state,
-        isRevision ? `Plan revised: ${state.steps.length} steps` : `Plan set: ${state.steps.length} steps`,
-        now,
-    );
+    const summary = isRevision ? `Plan revised: ${state.steps.length} steps` : `Plan set: ${state.steps.length} steps`;
+    touchPlan(state, summary, now);
+    recordRevision(state, archive ? null : prev, {
+        source: meta.source,
+        action: meta.action ?? (archive ? "new-mission" : isRevision ? "revise-plan" : "set-plan"),
+        summary: meta.summary ?? summary,
+    }, now);
     return state;
 }
 
@@ -1082,7 +1319,7 @@ export function stopConfiguredRun(prev, now = new Date().toISOString()) {
  * Change one step's status. Completion requires concrete evidence: callers
  * must never mark a step done purely because a reply claims it is done.
  */
-export function updateStep(prev, { step, subStep, status, evidence, note }, now = new Date().toISOString()) {
+export function updateStep(prev, { step, subStep, status, evidence, note }, now = new Date().toISOString(), meta = {}) {
     if (!prev || prev.steps.length === 0) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
     if (!STEP_STATUSES.includes(status)) {
         throw new MissionFlowError(`status must be one of ${STEP_STATUSES.join(", ")}.`);
@@ -1142,7 +1379,9 @@ export function updateStep(prev, { step, subStep, status, evidence, note }, now 
         }
     }
 
-    touchPlan(state, `${isSubStep ? `Sub-step ${i + 1}.${subStep}` : `Step ${i + 1}`} → ${status}: ${target.title}`, now);
+    const changeText = `${isSubStep ? `Sub-step ${i + 1}.${subStep}` : `Step ${i + 1}`} → ${status}: ${target.title}`;
+    touchPlan(state, changeText, now);
+    recordRevision(state, prev, { source: meta.source, action: "update-step", summary: changeText }, now);
     return state;
 }
 
@@ -1311,7 +1550,7 @@ export function stalledStep(state) {
 }
 
 /** Set a mission-level blocker (or clear it with an empty reason). */
-export function setBlocker(prev, { reason, step }, now = new Date().toISOString()) {
+export function setBlocker(prev, { reason, step }, now = new Date().toISOString(), meta = {}) {
     if (!prev || prev.steps.length === 0) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
     const state = clone(prev);
     const cleanReason = oneLine(reason, 300);
@@ -1325,6 +1564,7 @@ export function setBlocker(prev, { reason, step }, now = new Date().toISOString(
         }
         state.blocker = null;
         touchPlan(state, "Blocker cleared", now);
+        recordRevision(state, prev, { source: meta.source, action: "clear-blocker", summary: "Blocker cleared" }, now);
         return state;
     }
     let stepNumber = null;
@@ -1337,7 +1577,9 @@ export function setBlocker(prev, { reason, step }, now = new Date().toISOString(
         delete s.evidence;
     }
     state.blocker = { step: stepNumber, reason: cleanReason, since: now };
-    touchPlan(state, `Blocked${stepNumber ? ` at step ${stepNumber}` : ""}: ${cleanReason}`, now);
+    const summary = `Blocked${stepNumber ? ` at step ${stepNumber}` : ""}: ${cleanReason}`;
+    touchPlan(state, summary, now);
+    recordRevision(state, prev, { source: meta.source, action: "set-blocker", summary }, now);
     return state;
 }
 
@@ -1431,6 +1673,7 @@ function missionSnapshot(state) {
         draft: !!state.draft,
         startedAt: state.planCreatedAt ?? state.createdAt,
         updatedAt: state.updatedAt,
+        ...(state.retiredSteps?.length ? { retiredSteps: state.retiredSteps } : {}),
     };
 }
 
@@ -1471,6 +1714,8 @@ export function summarize(state) {
         children: state.children ?? [],
         parent: state.parent ?? null,
         run: state.run ?? null,
+        planRevision: state.planHistory?.at(-1)?.revision ?? null,
+        planHistoryCount: state.planHistory?.length ?? 0,
     };
 }
 

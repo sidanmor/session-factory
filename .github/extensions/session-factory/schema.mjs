@@ -18,6 +18,9 @@ export const TURN_STATES = ["idle", "running"];
 export const MAX_ACTIVITY = 40;
 export const MAX_FINISHED_RUNS = 50;
 export const FINISHED_RUN_STATUSES = ["completed", "stopped"];
+export const MAX_PLAN_HISTORY = 50;
+export const MAX_RETIRED_STEPS = 30;
+export const PLAN_CHANGE_SOURCES = ["agent", "user", "system"];
 
 /** Thrown when a file cannot be repaired and must be quarantined. */
 export class SchemaError extends Error {}
@@ -411,5 +414,82 @@ export function validateState(input, now = new Date().toISOString()) {
         }
     }
 
+    cleanPlanHistory(state, repairs);
+    state.steps.forEach((step, i) => cleanPriorEvidence(step, repairs, `steps[${i}]`));
+
     return { state, repairs };
+}
+
+function cleanPriorEvidence(step, repairs, label) {
+    if (step.priorEvidence !== undefined) {
+        const valid = Array.isArray(step.priorEvidence)
+            ? step.priorEvidence.filter((e) => isObject(e) && typeof e.evidence === "string" && e.evidence)
+            : [];
+        if (!Array.isArray(step.priorEvidence) || valid.length !== step.priorEvidence.length) {
+            repairs.push(`${label}.priorEvidence contained malformed entries; dropped them.`);
+        }
+        if (valid.length) step.priorEvidence = valid;
+        else delete step.priorEvidence;
+    }
+    step.subSteps?.forEach((sub, j) => cleanPriorEvidence(sub, repairs, `${label}.subSteps[${j}]`));
+}
+
+// Plan revisions: keep well-formed entries in strictly increasing revision
+// order (bounded), keep planRevision in step with the latest one, and keep
+// retired steps that still have a title.
+function cleanPlanHistory(state, repairs) {
+    if (state.planHistory !== undefined) {
+        if (!Array.isArray(state.planHistory)) {
+            repairs.push("planHistory was not an array; dropped.");
+            delete state.planHistory;
+        } else {
+            const kept = [];
+            for (const [i, entry] of state.planHistory.entries()) {
+                const label = `planHistory[${i}]`;
+                const previous = kept.at(-1)?.revision ?? 0;
+                if (!isObject(entry) || !Number.isInteger(entry.revision) || entry.revision <= previous
+                    || typeof entry.at !== "string" || !Array.isArray(entry.steps)
+                    || (entry.mission !== null && typeof entry.mission !== "string")) {
+                    repairs.push(`${label} was malformed or out of order; dropped.`);
+                    continue;
+                }
+                const revision = { ...entry, steps: cleanSteps(entry.steps, repairs, `${label}.steps`) };
+                if (!PLAN_CHANGE_SOURCES.includes(revision.source)) {
+                    repairs.push(`${label}.source ${JSON.stringify(revision.source)} reset to "system".`);
+                    revision.source = "system";
+                }
+                if (revision.blocker != null && !(isObject(revision.blocker) && typeof revision.blocker.reason === "string")) {
+                    repairs.push(`${label}.blocker was malformed; cleared.`);
+                    revision.blocker = null;
+                }
+                if (revision.diff != null && !isObject(revision.diff)) {
+                    repairs.push(`${label}.diff was malformed; cleared.`);
+                    revision.diff = null;
+                }
+                kept.push(revision);
+            }
+            if (kept.length > MAX_PLAN_HISTORY) repairs.push("planHistory exceeded the retention limit; oldest revisions dropped.");
+            state.planHistory = kept.slice(-MAX_PLAN_HISTORY);
+        }
+    }
+    const latest = state.planHistory?.at(-1)?.revision;
+    if (latest === undefined) {
+        if (state.planRevision !== undefined) {
+            repairs.push("planRevision had no history; dropped.");
+            delete state.planRevision;
+        }
+    } else if (state.planRevision !== latest) {
+        if (state.planRevision !== undefined) repairs.push(`planRevision reset to ${latest}.`);
+        state.planRevision = latest;
+    }
+    if (state.retiredSteps !== undefined) {
+        const valid = Array.isArray(state.retiredSteps)
+            ? state.retiredSteps.filter((s) => isObject(s) && typeof s.title === "string" && s.title.trim())
+            : [];
+        if (!Array.isArray(state.retiredSteps) || valid.length !== state.retiredSteps.length) {
+            repairs.push("retiredSteps contained malformed entries; dropped them.");
+        }
+        if (valid.length) state.retiredSteps = valid.slice(-MAX_RETIRED_STEPS);
+        else delete state.retiredSteps;
+    }
 }

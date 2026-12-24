@@ -164,6 +164,24 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Templates.** *Templates* lists built-in plans (Bug fix, Feature + PR, Investigation, Refactor)
   and your own, saved from the current plan to `artifacts/templates.json`. Applying one when a
   plan exists starts a new mission and archives the current one.
+- **Plan history and undo.** Every change to the current mission's plan — `mission_flow_set_plan`,
+  `mission_flow_update_step`, `mission_flow_set_blocker`, or a template applied from the canvas — is
+  recorded as a numbered revision with the mission, each step's and sub-step's status, evidence and
+  note, the
+  blocker, a timestamp, and who made it (*Copilot (tool)*, *You (canvas)*, or *Session Factory* for
+  the baseline of plans created before history existed). Identical consecutive revisions are not
+  recorded, and the last 50 revisions are kept per mission; a distinct mission
+  (`newMission: true`) starts a fresh history while the archived mission keeps its final steps.
+  *History* in the toolbar lists revisions newest first with a diff from the previous one (mission
+  change, added, removed and renamed steps and sub-steps — sub-steps shown as *Step › Sub-step* —,
+  status changes, reordering, blocker changes). *Undo last
+  change* restores the revision before the latest one, and *Restore this revision* restores any
+  earlier one; both add a new revision instead of rewriting history, so an undo can itself be
+  undone. Restoring never loses evidence: matching steps keep their files, commits, nested
+  sessions and timing, evidence the restored revision would drop moves to the step's
+  *Earlier evidence*, and removed steps that carried evidence are kept under *Removed steps kept
+  for evidence*. Schema validation keeps `planHistory`, `planRevision`, `retiredSteps` and
+  `priorEvidence` on load, dropping only malformed or out-of-order entries.
 - **Configured runs (Session Factory view).** The **Session Factory** toolbar button opens a
   separate view for the whole pipeline, from planning and implementation to deployment and
   validation: the run's stage graph, retry routes, and its controls. It is independent of
