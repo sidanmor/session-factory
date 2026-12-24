@@ -25,6 +25,7 @@ const TEST_RE = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[\w:-]+)?|node\
 const PUSH_RE = /\bgit\s+push\b/i;
 const PR_CREATE_RE = /\bgh\s+pr\s+create\b/i;
 const PR_MERGE_RE = /\bgh\s+pr\s+merge\b/i;
+const PR_AUTO_MERGE_RE = /(?:^|\s)--(?:auto|disable-auto)\b/i;
 const PR_TOOLS = new Set(["create_pull_request"]);
 const EXIT_RE = /exit code (-?\d+)/gi;
 const TEST_FAIL_RE = /(?:#|ℹ)\s*fail\s+[1-9]|\bnot ok\b|\b[1-9]\d*\s+(?:failed|failing|failures?|errors?)\b|\bTests?\s+failed\b|\bFAIL(?:ED)?\b/;
@@ -70,7 +71,8 @@ export function detectCompletionSignals({ toolName, command, success, resultText
         const link = text.match(LINK_RE)?.find((url) => url.includes("/pull/"));
         if (!gitFailed && link) signals.push({ kind: "pr-created", ok: true, detail: link });
     }
-    if (PR_MERGE_RE.test(cmd)) signals.push({ kind: "pr-merged", ok: !gitFailed, detail: cmd });
+    // --auto only enables auto-merge (and --disable-auto turns it off): neither merges now.
+    if (PR_MERGE_RE.test(cmd) && !PR_AUTO_MERGE_RE.test(cmd)) signals.push({ kind: "pr-merged", ok: !gitFailed, detail: cmd });
     return signals;
 }
 

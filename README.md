@@ -136,7 +136,8 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Completion suggestions.** While a step is active, the extension watches finished tool calls
   for completion signals: a test command that succeeded (`npm test`, `node --test`, `pytest`,
   `go test`, `dotnet test`, …, with exit code 0 and no failure counts), a successful `git push`,
-  a PR opened (`gh pr create` or `create_pull_request` returning a pull URL), or `gh pr merge`.
+  a PR opened (`gh pr create` or `create_pull_request` returning a pull URL), or `gh pr merge`
+  (not `--auto`/`--disable-auto`, which only toggle auto-merge).
   A later failing run of the same kind withdraws that signal. The active step then shows a
   non-binding **✓ Looks done — confirm?** chip (signals are listed in step details), and the
   per-prompt reminder adds a hint that the step may be done but must be verified. Clicking the

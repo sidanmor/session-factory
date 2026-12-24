@@ -26,6 +26,9 @@ test("detects passing tests, pushes and PRs; failures yield negative signals", (
     assert.deepEqual(shell("gh pr create --fill", "https://github.com/o/r/pull/7"),
         [{ kind: "pr-created", ok: true, detail: "https://github.com/o/r/pull/7" }]);
     assert.deepEqual(shell("gh pr merge 7 --squash", "✓ Merged pull request #7").map((s) => [s.kind, s.ok]), [["pr-merged", true]]);
+    assert.deepEqual(shell("gh pr merge 7 --auto --squash", "✓ Pull request #7 will be automatically merged"), [],
+        "--auto only enables auto-merge");
+    assert.deepEqual(shell("gh pr merge 7 --disable-auto", "✓ Auto-merge disabled"), []);
     assert.deepEqual(detectCompletionSignals({ toolName: "create_pull_request", success: true, resultText: "Created https://github.com/o/r/pull/9" }),
         [{ kind: "pr-created", ok: true, detail: "https://github.com/o/r/pull/9" }]);
     assert.deepEqual(shell("git status", "clean"), []);
