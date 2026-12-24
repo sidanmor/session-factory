@@ -154,24 +154,44 @@ function configuredGraph(stages, currentStageId = null, retryHistory = []) {
   if (!stages?.length) return '<p class="muted">Select stages to preview the flow.</p>';
   const byId = new Map(stages.map((stage) => [stage.id, stage]));
   const parts = ['<div class="node terminal done">Start</div>'];
-  stages.forEach((stage, index) => {
+  const currentGroup = byId.get(currentStageId)?.parallelGroup;
+  const edge = (done) => '<div class="wf-edge' + (done ? ' done' : '') + '" aria-hidden="true"></div>';
+  const settled = (stage) => ['done', 'skipped'].includes(stage.status);
+  const node = (stage) => {
     const status = stage.manualApproval && stage.dispatchState === 'approval' ? 'awaiting' : (stage.status || 'pending');
-    const edgeDone = index === 0 || ['done', 'skipped'].includes(stages[index - 1].status);
     const failures = (retryHistory || []).filter((entry) => entry.fromStageId === stage.id).length;
-    parts.push('<div class="wf-edge' + (edgeDone ? ' done' : '') + '" aria-hidden="true"></div>');
-    parts.push('<div class="wf-node ' + esc(status) + '">' +
+    return '<div class="wf-node ' + esc(status) + '">' +
       '<div class="wf-head"><strong>' + esc(stage.title) + '</strong><span class="badge ' + esc(status === 'awaiting' ? 'pending' : status) + '">' +
       esc(status === 'awaiting' ? 'awaiting approval' : status) + '</span></div>' +
       (stage.summary ? '<div class="detail">' + esc(stage.summary) + '</div>' : '') +
       (stage.when ? '<div class="detail">Run when: ' + esc(conditionLabel(stage.when)) + '</div>' : '') +
-      (stage.id === currentStageId ? '<div class="detail">Current attempt ' + Number(stage.attempt || 0) +
+      (stage.status !== 'skipped' && (stage.id === currentStageId || (currentGroup && stage.parallelGroup === currentGroup)) ? '<div class="detail">Current attempt ' + Number(stage.attempt || 0) +
         (stage.dispatchRevision ? ' · flow revision ' + stage.dispatchRevision : '') + '</div>' : '') +
+      (stage.childSessionId ? '<button type="button" class="btn open-btn" data-open-session="' + esc(stage.childSessionId) + '">Open branch ↗</button>' : '') +
       (failures ? '<div class="detail">Failed ' + failures + ' time' + (failures === 1 ? '' : 's') + '; retry path active.</div>' : '') +
       (stage.status === 'done' && stage.evidence ? '<div class="evidence ok">✓ ' + esc(stage.evidence) + '</div>' : '') +
       (stage.status === 'skipped' && stage.skipReason ? '<div class="evidence">Skipped: ' + esc(stage.skipReason) + '</div>' : '') +
       (stage.status !== 'done' && stage.lastFailure ? '<div class="evidence fail">Last failure: ' + esc(stage.lastFailure.evidence) + '</div>' : '') +
-      '</div>');
-  });
+      '</div>';
+  };
+  let reached = true;
+  for (let index = 0; index < stages.length;) {
+    const stage = stages[index++];
+    parts.push(edge(reached));
+    if (!stage.parallelGroup) {
+      parts.push(node(stage));
+      reached = settled(stage);
+      continue;
+    }
+    const branches = [stage];
+    while (stages[index]?.parallelGroup === stage.parallelGroup) branches.push(stages[index++]);
+    const joined = branches.every(settled);
+    parts.push('<div class="node terminal">Fan out: ' + esc(stage.parallelGroup) + '</div>', edge(reached),
+      '<div class="wf-parallel">' + branches.map((branch) => '<div class="wf-branch">' +
+        edge(reached) + node(branch) + edge(settled(branch)) + '</div>').join('') + '</div>',
+      edge(joined), '<div class="node terminal wf-join' + (joined ? ' done' : '') + '">Join: all branches complete</div>');
+    reached = joined;
+  }
   parts.push('<div class="wf-edge" aria-hidden="true"></div><div class="node terminal">End</div>');
   const routes = stages.filter((stage) => stage.retryTargetId && byId.has(stage.retryTargetId)).map((stage) => {
     const target = byId.get(stage.retryTargetId);

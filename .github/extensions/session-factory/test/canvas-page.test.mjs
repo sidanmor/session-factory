@@ -280,9 +280,10 @@ test("Session Factory opens history, compares runs and replays the selected sour
         attempts: [{ outcome: "completed", evidence: "<passed>" }] };
     const first = { id: "first", configurationName: "Feature", status: "completed", canReplay: true, stages: [stage] };
     const reason = "Branch <main> does not match release/*.";
-    const skipped = { id: stage.id, title: stage.title, status: "skipped", retries: 0, durationMs: null,
+    const skipped = { id: stage.id, title: stage.title, status: "skipped", retries: 0, durationMs: null, parallelGroup: "checks",
         when: { type: "branch", glob: "release/*" }, skipReason: reason, attempts: [{ outcome: "skipped", reason }] };
-    const second = { ...first, id: "second", stages: [skipped, { ...stage, id: "test" }] };
+    const second = { ...first, id: "second", stages: [skipped, { ...stage, id: "test", parallelGroup: "checks",
+        attempts: [{ outcome: "completed", parallelGroup: "checks", attemptId: "second:1", evidence: "Passed in child" }] }] };
     const page = await bootCanvas({ state: stateOf(plan(), { defaultScope: "factory" }),
         runHistory: { runs: [first, second], active: false } });
     const root = page.el("root");
@@ -302,6 +303,8 @@ test("Session Factory opens history, compares runs and replays the selected sour
     assert.match(result.innerHTML, /skipped · not dispatched · 0 retries/);
     assert.match(result.innerHTML, /Run when: the branch matches release\/\*/);
     assert.match(result.innerHTML, /Skipped: Branch &lt;main&gt; does not match/);
+    assert.match(result.innerHTML, /Parallel group: checks/);
+    assert.match(result.innerHTML, /branch attempt second:1.*Passed in child/);
     result.fire("click", { target: fakeTarget(result, "[data-replay-run]", { replayRun: second.id }) });
     await flush();
     assert.deepEqual(page.requests.find((r) => r.path === "./run" && r.method === "POST")?.body,
@@ -539,4 +542,20 @@ test("pure render helpers: escaping, durations, timeline and configured retry ro
     assert.match(graph, /On failure, <strong>Test<\/strong> returns to <strong>Build<\/strong> · 1 retry recorded/);
     assert.match(graph, /Last failure: red/);
     assert.equal(evaluate("configuredGraph([])"), '<p class="muted">Select stages to preview the flow.</p>');
+});
+
+test("configured graph fans out and joins only after each branch completes or skips", async () => {
+    const { evaluate } = await bootCanvas();
+    const stages = [
+        { id: "a", title: "A", status: "skipped", skipReason: "not configured", parallelGroup: "checks" },
+        { id: "b", title: "B", status: "active", childSessionId: "child-b", parallelGroup: "checks" },
+        { id: "join", title: "Next stage" },
+    ];
+    const graph = () => evaluate(`configuredGraph(${JSON.stringify(stages)}, 'a')`);
+    assert.match(graph(), /Fan out: checks.*wf-parallel.*Skipped: not configured.*data-open-session="child-b".*wf-join">Join: all branches complete.*Next stage/);
+    stages[1].status = "done";
+    assert.match(graph(), /wf-join done">Join: all branches complete/);
+    const history = evaluate(`historyStage({ title: 'B', status: 'done', parallelGroup: 'checks', retries: 0, durationMs: 2000,
+        attempts: [{ outcome: 'completed', parallelGroup: 'checks', attemptId: 'run:1', childSessionId: 'child-b', evidence: 'Tests passed' }] })`);
+    assert.match(history, /2\.0s.*Parallel group: checks.*branch attempt run:1.*data-open-session="child-b".*Tests passed/);
 });

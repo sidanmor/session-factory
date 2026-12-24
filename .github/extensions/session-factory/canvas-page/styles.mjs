@@ -131,6 +131,10 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .wf-edge { height: 20px; border-left: 2px solid var(--border); position: relative; }
   .wf-edge::after { content: ""; position: absolute; bottom: -1px; left: -5px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 6px solid var(--border); }
   .wf-edge.done { border-left-color: var(--ok); } .wf-edge.done::after { border-top-color: var(--ok); }
+  .wf-parallel { display: grid; grid-auto-columns: minmax(180px, 1fr); grid-auto-flow: column; gap: 8px; overflow-x: auto; width: 100%; }
+  .wf-branch { display: flex; flex-direction: column; align-items: center; border-block: 2px solid var(--border); }
+  .wf-branch .wf-node { flex: 1; align-self: stretch; width: auto; }
+  .wf-join.done { border-color: var(--ok); color: var(--ok); }
   .wf-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .retry-paths { width: min(100%, 440px); box-sizing: border-box; margin-top: 12px; border: 1px dashed color-mix(in srgb, var(--warn) 60%, transparent); border-radius: 8px; padding: 8px 12px; }
   .retry-path { display: flex; align-items: flex-start; gap: 6px; padding: 3px 0; font-size: 12px; }

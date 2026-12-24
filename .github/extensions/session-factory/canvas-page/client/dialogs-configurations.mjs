@@ -7,7 +7,8 @@ export const DIALOGS_CONFIGURATIONS_SCRIPT = `function openConfigurationEditor(c
   const repository = sources?.repository || null;
   const knownIds = new Set(stageCatalog.map((stage) => stage.id));
   const catalogIds = configuration?.stageIds ??
-    (configuration?.stages?.every((stage) => knownIds.has(stage.id) && stage.when === undefined) ? configuration.stages.map((stage) => stage.id) : null);
+    (configuration?.stages?.every((stage) => knownIds.has(stage.id) && stage.when === undefined &&
+      stage.parallelGroup === stageCatalog.find((entry) => entry.id === stage.id)?.parallelGroup) ? configuration.stages.map((stage) => stage.id) : null);
   const editing = configuration?.id && !configuration.builtIn ? configuration : null;
   if (editing && !catalogIds) {
     openModal('Edit legacy configuration',
@@ -272,6 +273,7 @@ function openCustomStages(sources, editingStage = null) {
     '<label class="setting">Summary (optional)<input class="txt" id="stage-summary" maxlength="200" value="' + esc(editingStage?.summary || '') + '" placeholder="Deploy the reviewed change to dev." /></label>' +
     '<label class="setting">Instructions for the agent<textarea class="txt" id="stage-instructions" rows="3" maxlength="4000" placeholder="Deploy the reviewed change to the dev environment.">' + esc(editingStage?.instructions || '') + '</textarea></label>' +
     '<label class="setting">Done when<textarea class="txt" id="stage-criterion" rows="2" maxlength="1000" placeholder="The dev deployment is healthy and its version is recorded.">' + esc(editingStage?.completionCriterion || '') + '</textarea></label>' +
+    '<label class="setting">Parallel group (optional)<input class="txt" id="stage-parallel-group" maxlength="80" placeholder="e.g. checks" value="' + esc(editingStage?.parallelGroup || '') + '"></label>' +
     '<label class="setting">Place after<select id="stage-after">' + options(editingStage ? editingStage.after : 'automated-checks', 'At the start') + '</select></label>' +
     '<fieldset class="setting"><legend>Requires (must also be selected, and come earlier)</legend><div class="catalog-picker" id="stage-requires">' +
     others.map((stage) => '<label class="catalog-option"><input type="checkbox" data-stage-require value="' + esc(stage.id) + '"' +
@@ -346,6 +348,7 @@ function openCustomStages(sources, editingStage = null) {
             summary: document.getElementById('stage-summary').value,
             instructions: document.getElementById('stage-instructions').value,
             completionCriterion: document.getElementById('stage-criterion').value,
+            parallelGroup: document.getElementById('stage-parallel-group').value.trim(),
             after: document.getElementById('stage-after').value || null,
             requires: [...document.querySelectorAll('[data-stage-require]:checked')].map((input) => input.value),
             retryTargetId: document.getElementById('stage-retry').value || null,
@@ -367,8 +370,8 @@ async function openRunEditor() {
       '<label class="setting">Ordered stages JSON<textarea class="txt json" id="run-stages" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="run-edit-save">Apply flow revision</button><span class="msg" id="run-edit-msg" aria-live="polite"></span></div></div>');
     document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion,
-      summary, requires, retryTargetId, manualApproval, userInput, when }) => ({
-      id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput, when,
+      summary, requires, retryTargetId, manualApproval, userInput, when, parallelGroup }) => ({
+      id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput, when, parallelGroup,
     })), null, 2);
     document.getElementById('run-edit-save').addEventListener('click', async () => {
       const message = document.getElementById('run-edit-msg');
@@ -400,11 +403,14 @@ function historyStage(stage) {
   return '<strong>' + esc(stage.title) + '</strong><div class="detail">' + esc(outcome) +
     (lastAttempt && lastAttempt.outcome !== 'skipped' ? ' · last attempt: ' + esc(lastAttempt.outcome) : '') + ' · ' + esc(total) +
     ' · ' + stage.retries + ' ' + (stage.retries === 1 ? 'retry' : 'retries') + '</div>' +
+    (stage.parallelGroup ? '<div class="detail">Parallel group: ' + esc(stage.parallelGroup) + '</div>' : '') +
     (stage.when ? '<div class="detail">Run when: ' + esc(conditionLabel(stage.when)) + '</div>' : '') +
     (stage.skipReason ? '<div class="detail">Skipped: ' + esc(stage.skipReason) + '</div>' : '') +
     (stage.attempts.length ? '<details><summary>Attempts and evidence</summary><ol>' + stage.attempts.map((attempt) =>
       '<li><div>' + esc(attempt.outcome) + (attempt.revision ? ' · flow revision ' + esc(attempt.revision) : '') +
+      (attempt.parallelGroup && attempt.attemptId ? ' · branch attempt ' + esc(attempt.attemptId) : '') +
       (attempt.startedAt ? ' · ' + esc(historyDuration(Math.max(0, Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)))) : '') +
+      (attempt.childSessionId ? ' <button type="button" class="btn open-btn" data-open-session="' + esc(attempt.childSessionId) + '">Open branch ↗</button>' : '') +
       (attempt.outcome === 'skipped' && attempt.reason ? '<div class="detail">' + esc(attempt.reason) + '</div>' :
         attempt.evidence ? '<div class="detail">' + esc(attempt.evidence) + '</div>' : '') + '</div></li>').join('') +
     '</ol></details>' : stage.evidence ? '<div class="detail">' + esc(stage.evidence) + '</div>' : '');
@@ -436,7 +442,7 @@ async function openRunHistory() {
     modalBody.innerHTML =
       '<div class="controls"><label class="setting">Run<select id="history-first">' + options + '</select></label>' +
       '<label class="setting">Compare with<select id="history-second"><option value="">No comparison</option>' + options + '</select></label></div>' +
-      '<p class="muted">Durations add up recorded attempts, including time waiting for approval. Start again uses the original pinned configuration, not live flow edits or prior results.' +
+      '<p class="muted">Durations are per stage and add up recorded attempts, including time waiting for approval. Parallel branches can overlap. Start again uses the original pinned configuration, not live flow edits or prior results.' +
       (readOnly ? ' Update Session Factory to replay runs from this read-only session.' :
         active ? ' Finish or stop the active run before starting again.' : '') + '</p>' +
       '<div id="history-results"></div><p id="history-error" class="msg err" aria-live="polite"></p>';
@@ -463,6 +469,8 @@ async function openRunHistory() {
     first.addEventListener('change', render);
     second.addEventListener('change', render);
     result.addEventListener('click', async (event) => {
+      const branch = event.target.closest('button[data-open-session]');
+      if (branch) return openSession(branch);
       const button = event.target.closest('[data-replay-run]');
       if (!button || button.disabled) return;
       button.disabled = true;

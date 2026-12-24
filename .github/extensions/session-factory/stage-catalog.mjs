@@ -1,4 +1,5 @@
 import { normalizeStageCondition } from "./stage-conditions.mjs";
+import { parallelGroupId, validateParallelGroups } from "./parallel-stages.mjs";
 
 export const STAGE_CATALOG = Object.freeze([
     {
@@ -183,6 +184,11 @@ export function normalizeCustomStage(input, takenIds = new Set(), { idPrefix = "
     const when = normalizeStageCondition(input?.when);
     if (when && stage.manualApproval) throw new Error("Manual approval gates cannot have a stage condition.");
     if (when) stage.when = when;
+    const parallelGroup = parallelGroupId(input?.parallelGroup);
+    if (parallelGroup) {
+        stage.parallelGroup = parallelGroup;
+        validateParallelGroups([stage]);
+    }
     return stage;
 }
 
@@ -258,5 +264,7 @@ export function buildCatalogStages(rawStageIds, catalog = STAGE_CATALOG) {
         }
     }
     if (missing.length) throw new Error(missing.join(" "));
-    return catalog.filter((stage) => selected.has(stage.id)).map((stage) => ({ ...stage, requires: [...stage.requires] }));
+    const stages = catalog.filter((stage) => selected.has(stage.id)).map((stage) => ({ ...stage, requires: [...stage.requires] }));
+    validateParallelGroups(stages);
+    return stages;
 }

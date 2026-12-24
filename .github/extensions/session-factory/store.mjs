@@ -26,6 +26,7 @@ import {
     validateState,
 } from "./schema.mjs";
 import { SIGNAL_LABELS } from "./activity.mjs";
+import { parallelBranchPrompt, parallelGroupId, PARALLEL_REPORT_PREFIX, validateParallelGroups } from "./parallel-stages.mjs";
 
 export { MAX_ACTIVITY, SCHEMA_VERSION, STATE_VERSION, STEP_STATUSES, TURN_OUTCOMES };
 export const STALL_TURNS = 3;
@@ -614,6 +615,12 @@ function normalizeRunStages(stages) {
         const instructions = String(raw?.instructions ?? "").trim();
         const completionCriterion = String(raw?.completionCriterion ?? "").trim();
         const catalog = getCatalogStage(id);
+        let parallelGroup;
+        try {
+            parallelGroup = parallelGroupId(raw?.parallelGroup);
+        } catch (err) {
+            throw new MissionFlowError(err.message);
+        }
         if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw new MissionFlowError("Stage IDs must be unique.");
         if (!title || !instructions || !completionCriterion) {
             throw new MissionFlowError("Every stage needs a title, instructions, and completion criterion.");
@@ -645,6 +652,7 @@ function normalizeRunStages(stages) {
             instructions,
             completionCriterion,
             ...(raw?.when !== undefined ? { when } : {}),
+            ...(parallelGroup ? { parallelGroup } : {}),
             ...(catalog ? {
                 catalogId: catalog.id,
                 summary: catalog.summary,
@@ -655,6 +663,11 @@ function normalizeRunStages(stages) {
             } : custom),
         };
     });
+    try {
+        validateParallelGroups(normalized);
+    } catch (err) {
+        throw new MissionFlowError(err.message);
+    }
     const positions = new Map(normalized.map((stage, index) => [stage.id, index]));
     for (const stage of normalized) {
         for (const dependency of stage.requires ?? []) {
@@ -687,9 +700,10 @@ function stepForRunStage(state, stage) {
 
 function stageDefinition(stage) {
     const { id, title, instructions, completionCriterion, catalogId,
-        summary, requires, retryTargetId, manualApproval, when } = stage;
+        summary, requires, retryTargetId, manualApproval, when, parallelGroup } = stage;
     return { id, title, instructions, completionCriterion, catalogId, summary,
-        requires, retryTargetId, manualApproval, userInput: stageUserInput(stage), ...(when !== undefined ? { when } : {}) };
+        requires, retryTargetId, manualApproval, userInput: stageUserInput(stage),
+        ...(when !== undefined ? { when } : {}), ...(parallelGroup ? { parallelGroup } : {}) };
 }
 
 function terminalRun(run) {
@@ -714,6 +728,31 @@ export function configuredStageRetries(stage) {
 function archiveConfiguredRun(state) {
     state.runHistory = clone(configuredRunHistory(state));
     return state;
+}
+
+function currentBatch(run) {
+    const stage = run?.stages.find((item) => item.id === run.currentStageId);
+    if (!stage) return [];
+    return stage.parallelGroup ? run.stages.filter((item) => item.parallelGroup === stage.parallelGroup) : [stage];
+}
+
+export function parallelBranches(run) {
+    return currentBatch(run).filter((stage) => stage.parallelGroup);
+}
+
+function activateBatch(state, next, now, { preserveFailures = false } = {}) {
+    state.run.currentStageId = next.id;
+    for (const stage of currentBatch(state.run)) {
+        if (["done", "skipped"].includes(stage.status) || (preserveFailures && stage.status === "blocked")) continue;
+        stage.status = "active";
+        stage.dispatchState = stage.manualApproval ? "approval" : "ready";
+        const step = stepForRunStage(state, stage);
+        if (step) {
+            step.status = "active";
+            step.startedAt = now;
+            step.updatedAt = now;
+        }
+    }
 }
 
 /** Start a pinned copy of a saved configuration. The run is independent of the agent's mission checklist. */
@@ -751,6 +790,7 @@ export function summarizeConfiguredRunHistory(state) {
                 status: stage.status,
                 evidence: stage.evidence,
                 when: stage.when,
+                ...(stage.parallelGroup ? { parallelGroup: stage.parallelGroup } : {}),
                 skipReason: stage.skipReason,
                 attempts,
                 retries: configuredStageRetries(stage),
@@ -818,6 +858,7 @@ function startPinnedRun(prev, configuration, stages, { mission, runId, attemptId
         createdAt: now,
         updatedAt: now,
     };
+    if (stages[0].parallelGroup) activateBatch(state, runStages[0], now);
     touchRun(state, `Started configuration: ${configuration.name}`, now);
     return prepareConfiguredStage(state, attemptId, now);
 }
@@ -825,20 +866,41 @@ function startPinnedRun(prev, configuration, stages, { mission, runId, attemptId
 /** Prepare and durably record a stage attempt before sending it to the agent. */
 export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOString(), conditionResult) {
     if (!prev?.run || prev.run.status !== "running") return prev;
-    const current = prev.run.stages.find((item) => item.id === prev.run.currentStageId);
-    if (!current || current.status !== "active" || current.dispatchState !== "ready") return prev;
-    if (current.when && conditionResult === undefined) return prev;
+    const ready = configuredReadyStages(prev.run);
+    if (!ready.length) return prev;
+    const resultFor = (stage) => conditionResult instanceof Map ? conditionResult.get(stage.id) : conditionResult;
+    if (ready.some((stage) => stage.when && resultFor(stage) === undefined)) return prev;
     const state = clone(prev);
-    const stage = state.run.stages.find((item) => item.id === current.id);
-    if (current.when && conditionResult) {
-        const reason = oneLine(conditionResult, 500);
+    let dispatchIndex = 0;
+    for (const stage of configuredReadyStages(state.run)) {
+        const result = stage.when && resultFor(stage);
+        if (!result) {
+            if (!attemptId) throw new MissionFlowError("A stage attempt ID is required.");
+            stage.attempt += 1;
+            stage.attemptId = dispatchIndex++ === 0 ? String(attemptId) : `${attemptId}:${dispatchIndex - 1}`;
+            delete stage.childSessionId;
+            stage.dispatchSnapshot = {
+                title: stage.title,
+                instructions: stage.instructions,
+                completionCriterion: stage.completionCriterion,
+            };
+            stage.dispatchRevision = state.run.revision;
+            stage.dispatchState = "sending";
+            stage.dispatchedAt = now;
+            continue;
+        }
+        const reason = oneLine(result, 500);
         stage.status = "skipped";
         stage.skipReason = reason;
         stage.dispatchState = "completed";
         stage.completedAt = now;
         stage.attemptId = null;
+        delete stage.childSessionId;
         stage.attemptHistory ??= [];
-        stage.attemptHistory.push({ outcome: "skipped", reason, revision: state.run.revision, completedAt: now });
+        stage.attemptHistory.push({
+            outcome: "skipped", reason, revision: state.run.revision, completedAt: now,
+            ...(stage.parallelGroup ? { parallelGroup: stage.parallelGroup } : {}),
+        });
         const step = stepForRunStage(state, stage);
         if (step) {
             step.status = "skipped";
@@ -846,24 +908,16 @@ export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOSt
             step.finishedAt = now;
             step.updatedAt = now;
         }
-        advanceConfiguredRun(state, stage, now);
         touchRun(state, `Skipped ${stage.title}: ${reason}`, now);
-        return terminalRun(state.run) ? archiveConfiguredRun(state) : state;
     }
-    stage.attempt += 1;
-    stage.attemptId = String(attemptId ?? "");
-    if (!stage.attemptId) throw new MissionFlowError("A stage attempt ID is required.");
-    stage.dispatchSnapshot = {
-        title: stage.title,
-        instructions: stage.instructions,
-        completionCriterion: stage.completionCriterion,
-    };
-    stage.dispatchRevision = state.run.revision;
-    stage.dispatchState = "sending";
-    stage.dispatchedAt = now;
+    if (!dispatchIndex) advanceConfiguredRun(state, ready[0], now);
     state.run.updatedAt = now;
     state.updatedAt = now;
-    return state;
+    return terminalRun(state.run) ? archiveConfiguredRun(state) : state;
+}
+
+export function configuredReadyStages(run) {
+    return currentBatch(run).filter((stage) => stage.status === "active" && stage.dispatchState === "ready");
 }
 
 /** Only older runs without a pinned question fall back to the catalog. */
@@ -874,7 +928,7 @@ export function stageUserInput(stage) {
 }
 
 /** The message Session Factory sends to the agent for one stage attempt. */
-export function configuredStagePrompt(run, stage, { prefix = "[Session Factory run]", mission = "" } = {}) {
+export function configuredStagePrompt(run, stage, { prefix = "[Session Factory run]", mission = "", parentSessionId } = {}) {
     const snapshot = stage.dispatchSnapshot ?? stage;
     const retryTarget = run.stages.find((item) => item.id === stage.retryTargetId);
     const retry = run.retryHistory?.at(-1);
@@ -888,9 +942,20 @@ export function configuredStagePrompt(run, stage, { prefix = "[Session Factory r
         `Instructions:\n${snapshot.instructions}`,
         `Completion criterion: ${snapshot.completionCriterion}`,
     ];
-    if (retry?.targetStageId === stage.id) {
+    if (retry?.targetStageId === stage.id || (stage.parallelGroup && retry?.targetStageId
+        && run.stages.find((item) => item.id === retry.targetStageId)?.parallelGroup === stage.parallelGroup)) {
         const source = run.stages.find((item) => item.id === retry.fromStageId);
         lines.push(`Failure evidence from ${source?.title ?? retry.fromStageId}: ${retry.evidence}`);
+    }
+    if (parentSessionId) {
+        lines.push(
+            "Carry out only this branch. Work independently of sibling sessions; do not start another stage.",
+            `When the criterion is verified or fails, call send_session_message with session_id ${parentSessionId}.`,
+            `The message must be on one line, starting with "${PARALLEL_REPORT_PREFIX} " followed by JSON:`,
+            JSON.stringify({ stageId: stage.id, attemptId: stage.attemptId, outcome: "completed", evidence: "<concrete verification evidence, at most 500 characters>" }),
+            `Use outcome "failed" with concrete evidence if the criterion was not met. Do not use the local configured-stage tools for this branch.`,
+        );
+        return parallelBranchPrompt(stage.attemptId, lines.join("\n"));
     }
     if (!run.stages.some((item) => item.attemptHistory?.some(({ outcome }) => outcome === "completed") ||
         (item.status === "done" && item.dispatchState !== "approved"))) {
@@ -899,6 +964,7 @@ export function configuredStagePrompt(run, stage, { prefix = "[Session Factory r
             const notes = [
                 item.status === "skipped" ? "skipped" : item.when ? "conditional" : "",
                 item.manualApproval ? "waits for user approval" : "",
+                item.parallelGroup ? `parallel group: ${item.parallelGroup}` : "",
                 target ? `on failure returns to ${target.title}` : "",
             ].filter(Boolean).join("; ");
             return `  ${index + 1}. ${item.title}${notes ? ` (${notes})` : ""}`;
@@ -931,11 +997,32 @@ export function confirmConfiguredDispatch(prev, attemptId, now = new Date().toIS
     if (!prev?.run || prev.run.status !== "running") return prev;
     const state = clone(prev);
     const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
-    if (!stage || stage.attemptId !== attemptId || stage.dispatchState !== "sending") return prev;
+    if (!stage || stage.parallelGroup || stage.attemptId !== attemptId || stage.dispatchState !== "sending") return prev;
     stage.dispatchState = "sent";
     state.run.updatedAt = now;
     state.updatedAt = now;
     return state;
+}
+
+export function bindParallelBranch(prev, attemptId, childSessionId, now = new Date().toISOString()) {
+    if (prev?.run?.status !== "running" || !childSessionId) return prev;
+    const branches = parallelBranches(prev.run);
+    const stage = branches.find((item) => item.attemptId === attemptId && item.dispatchState === "sending");
+    if (!stage || branches.some((item) => item.childSessionId === childSessionId)) return prev;
+    const state = clone(prev);
+    Object.assign(state.run.stages.find((item) => item.id === stage.id), { dispatchState: "sent", childSessionId });
+    touchRun(state, `Started parallel branch: ${stage.title}`, now);
+    return state;
+}
+
+export function reportParallelBranch(prev, { stageId, attemptId, evidence, outcome }, childSessionId, now = new Date().toISOString()) {
+    if (prev?.run?.status !== "running" || !childSessionId) return prev;
+    const stage = parallelBranches(prev.run).find((item) => item.id === stageId && item.attemptId === attemptId);
+    const proof = oneLine(evidence, 500);
+    if (!stage || stage.childSessionId !== childSessionId || stage.dispatchState !== "sent" || !proof) return prev;
+    if (outcome === "completed") return completeConfiguredStage(prev, { stageId, attemptId, evidence: proof }, now, childSessionId);
+    if (outcome === "failed") return failConfiguredStage(prev, { stageId, attemptId, evidence: proof }, now, childSessionId);
+    return prev;
 }
 
 export function pauseConfiguredRun(prev, reason, now = new Date().toISOString()) {
@@ -943,7 +1030,7 @@ export function pauseConfiguredRun(prev, reason, now = new Date().toISOString())
     const note = oneLine(reason, 300);
     if (!note) throw new MissionFlowError("A pause reason is required.");
     const state = clone(prev);
-    finishDispatchedAttempt(state.run, "interrupted", note, now);
+    for (const stage of currentBatch(state.run)) finishDispatchedAttempt(stage, "interrupted", note, now);
     state.run.status = "paused";
     state.run.pauseRequested = false;
     state.run.restartRequested = false;
@@ -956,7 +1043,10 @@ export function pauseConfiguredRun(prev, reason, now = new Date().toISOString())
 export function requestConfiguredRunPause(prev, now = new Date().toISOString()) {
     if (!prev?.run || prev.run.status !== "running") throw new MissionFlowError("There is no running configured flow.");
     const stage = prev.run.stages.find((item) => item.id === prev.run.currentStageId);
-    if (!stage || stage.dispatchState === "ready") {
+    if (stage?.parallelGroup) {
+        return pauseConfiguredRun(prev, "Parallel group paused by the user. Inspect unfinished child sessions before resuming.", now);
+    }
+    if (!stage || currentBatch(prev.run).every((item) => !["sending", "sent"].includes(item.dispatchState))) {
         return pauseConfiguredRun(prev, "Paused by the user.", now);
     }
     const state = clone(prev);
@@ -968,7 +1058,7 @@ export function requestConfiguredRunPause(prev, now = new Date().toISOString()) 
 
 export function requestConfiguredRunRestart(prev, now = new Date().toISOString()) {
     const stage = prev?.run?.stages?.find((item) => item.id === prev.run.currentStageId);
-    if (prev?.run?.status !== "running" || !stage || !["sending", "sent"].includes(stage.dispatchState)) {
+    if (prev?.run?.status !== "running" || !stage || stage.parallelGroup || !["sending", "sent"].includes(stage.dispatchState)) {
         throw new MissionFlowError("Only a dispatched active stage can be restarted.");
     }
     const state = clone(prev);
@@ -981,8 +1071,7 @@ export function requestConfiguredRunRestart(prev, now = new Date().toISOString()
 /** Fail closed after a restart if a stage may have been sent already. */
 export function recoverConfiguredRun(prev, now = new Date().toISOString()) {
     if (!prev?.run || prev.run.status !== "running") return prev;
-    const stage = prev.run.stages.find((item) => item.id === prev.run.currentStageId);
-    if (!stage || !["sending", "sent"].includes(stage.dispatchState)) return prev;
+    if (!currentBatch(prev.run).some((stage) => ["sending", "sent"].includes(stage.dispatchState))) return prev;
     return pauseConfiguredRun(prev, "Session restarted while a stage attempt was in flight. Inspect the work before resuming.", now);
 }
 
@@ -1012,10 +1101,15 @@ export function settleConfiguredRunTurn(prev, outcome, now = new Date().toISOStr
     if (prev.run.pauseRequested) {
         return pauseConfiguredRun(prev, "Paused by the user after the current stage attempt.", now);
     }
+    if (stage.parallelGroup) {
+        return parallelBranches(prev.run).some((branch) => branch.dispatchState === "sending")
+            ? pauseConfiguredRun(prev, "The launcher did not confirm every parallel branch. Inspect child sessions before resuming.", now)
+            : prev;
+    }
     if (prev.run.restartRequested && ["sending", "sent"].includes(stage.dispatchState)) {
         const state = clone(prev);
         const activeStage = state.run.stages.find((item) => item.id === state.run.currentStageId);
-        finishDispatchedAttempt(state.run, "restarted", null, now);
+        finishDispatchedAttempt(activeStage, "restarted", null, now);
         state.run.restartRequested = false;
         activeStage.dispatchState = "ready";
         activeStage.attemptId = null;
@@ -1029,8 +1123,7 @@ export function settleConfiguredRunTurn(prev, outcome, now = new Date().toISOStr
     return prev;
 }
 
-function finishDispatchedAttempt(run, outcome, evidence, now) {
-    const stage = run.stages.find((item) => item.id === run.currentStageId);
+function finishDispatchedAttempt(stage, outcome, evidence, now) {
     if (!stage || !["sending", "sent"].includes(stage.dispatchState)) return;
     stage.attemptHistory ??= [];
     if (stage.attemptHistory.some((attempt) => attempt.attemptId === stage.attemptId)) return;
@@ -1042,11 +1135,12 @@ function finishDispatchedAttempt(run, outcome, evidence, now) {
         completedAt: now,
         outcome,
         evidence,
+        ...(stage.parallelGroup ? { parallelGroup: stage.parallelGroup, childSessionId: stage.childSessionId } : {}),
     });
 }
 
 function finishRunAttempt(run, outcome, evidence, now) {
-    finishDispatchedAttempt(run, outcome, evidence, now);
+    for (const branch of currentBatch(run)) finishDispatchedAttempt(branch, outcome, evidence, now);
     const stage = run.stages.find((item) => item.id === run.currentStageId);
     if (stage?.dispatchState === "approval") {
         stage.attemptHistory ??= [];
@@ -1057,17 +1151,23 @@ function finishRunAttempt(run, outcome, evidence, now) {
     }
 }
 
-export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, now = new Date().toISOString()) {
+function reportStage(run, stageId, attemptId, childSessionId) {
+    return currentBatch(run).find((stage) => stage.id === stageId && stage.attemptId === attemptId
+        && ["sending", "sent"].includes(stage.dispatchState)
+        && (stage.parallelGroup ? !!childSessionId && stage.childSessionId === childSessionId : !childSessionId));
+}
+
+export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, now = new Date().toISOString(), childSessionId) {
     if (!prev?.run || prev.run.status !== "running") throw new MissionFlowError("There is no running configured flow.");
     if (prev.run.restartRequested) throw new MissionFlowError("This attempt is being restarted and cannot be completed.");
     const state = clone(prev);
-    const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+    const stage = reportStage(state.run, stageId, attemptId, childSessionId);
     const proof = oneLine(evidence, 500);
-    if (!stage || stage.id !== stageId || stage.attemptId !== attemptId || !["sending", "sent"].includes(stage.dispatchState)) {
+    if (!stage) {
         throw new MissionFlowError("This completion report does not match the active stage attempt.");
     }
     if (!proof) throw new MissionFlowError("Stage completion requires concrete evidence.");
-    finishDispatchedAttempt(state.run, "completed", proof, now);
+    finishDispatchedAttempt(stage, "completed", proof, now);
     stage.status = "done";
     stage.evidence = proof;
     stage.completedAt = now;
@@ -1085,17 +1185,17 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
 }
 
 function advanceConfiguredRun(state, stage, now) {
+    if (stage.parallelGroup) {
+        const batch = parallelBranches(state.run);
+        if (batch.some((item) => item.status === "active")) return state;
+        const failure = batch.find((item) => item.status === "blocked");
+        if (failure) {
+            return routeStageFailure(state, failure, failure.lastFailure.evidence, now);
+        }
+    }
     const next = state.run.stages.find((item) => item.status === "pending");
     if (next) {
-        next.status = "active";
-        next.dispatchState = next.manualApproval ? "approval" : "ready";
-        state.run.currentStageId = next.id;
-        const nextStep = stepForRunStage(state, next);
-        if (nextStep) {
-            nextStep.status = "active";
-            nextStep.startedAt = now;
-            nextStep.updatedAt = now;
-        }
+        activateBatch(state, next, now);
         if (next.manualApproval) {
             state.run.status = "awaiting_approval";
             const productionRetry = state.run.productionRetry;
@@ -1116,27 +1216,44 @@ function advanceConfiguredRun(state, stage, now) {
     state.run.updatedAt = now;
 }
 
-export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now = new Date().toISOString()) {
+export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now = new Date().toISOString(), childSessionId) {
     if (!prev?.run || prev.run.status !== "running") throw new MissionFlowError("There is no running configured flow.");
     const state = clone(prev);
-    const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
+    const stage = reportStage(state.run, stageId, attemptId, childSessionId);
     const proof = oneLine(evidence, 500);
-    if (!stage || stage.id !== stageId || stage.attemptId !== attemptId || !["sending", "sent"].includes(stage.dispatchState)) {
+    if (!stage) {
         throw new MissionFlowError("This failure report does not match the active stage attempt.");
     }
     if (!proof) throw new MissionFlowError("Stage failure requires concrete evidence.");
-    finishDispatchedAttempt(state.run, "failed", proof, now);
+    finishDispatchedAttempt(stage, "failed", proof, now);
     stage.lastFailure = { evidence: proof, attemptId, failedAt: now };
     stage.dispatchState = "failed";
     stage.evidence = null;
+    if (stage.parallelGroup) {
+        stage.status = "blocked";
+        const flowStep = stepForRunStage(state, stage);
+        if (flowStep) {
+            flowStep.status = "blocked";
+            flowStep.updatedAt = now;
+        }
+        state.run.updatedAt = now;
+        touchRun(state, `Parallel branch failed: ${stage.title}`, now);
+        advanceConfiguredRun(state, stage, now);
+        return state;
+    }
+    return routeStageFailure(state, stage, proof, now);
+}
+
+function routeStageFailure(state, stage, proof, now) {
     const retryTarget = state.run.stages.find((item) => item.id === stage.retryTargetId);
     state.run.retryHistory ??= [];
     state.run.retryHistory.push({
         fromStageId: stage.id,
         targetStageId: retryTarget?.id ?? null,
-        attemptId,
+        attemptId: stage.attemptId,
         evidence: proof,
-        failedAt: now,
+        failedAt: stage.lastFailure.failedAt,
+        ...(stage.parallelGroup ? { routedAt: now } : {}),
     });
     if (!retryTarget) {
         stage.status = "blocked";
@@ -1152,7 +1269,8 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
         return state;
     }
 
-    const retryIndex = state.run.stages.findIndex((item) => item.id === retryTarget.id);
+    const retryIndex = state.run.stages.findIndex((item) =>
+        retryTarget.parallelGroup ? item.parallelGroup === retryTarget.parallelGroup : item.id === retryTarget.id);
     for (const [index, item] of state.run.stages.entries()) {
         if (index < retryIndex) continue;
         item.status = index === retryIndex ? "active" : "pending";
@@ -1160,6 +1278,7 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
             ? (item.manualApproval ? "approval" : "ready")
             : null;
         item.attemptId = null;
+        delete item.childSessionId;
         item.evidence = null;
         item.completedAt = null;
         delete item.skipReason;
@@ -1174,6 +1293,7 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
         }
     }
     state.run.currentStageId = retryTarget.id;
+    if (retryTarget.parallelGroup) activateBatch(state, retryTarget, now);
     state.run.pauseReason = null;
     if (retryTarget.manualApproval) {
         state.run.status = "awaiting_approval";
@@ -1268,7 +1388,17 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
     const proposed = normalizeRunStages(rawStages);
     const run = prev.run;
     const done = run.stages.filter((stage) => ["done", "skipped"].includes(stage.status));
+    const parallel = run.stages.some((stage) => stage.parallelGroup) || proposed.some((stage) => stage.parallelGroup);
+    if (parallel && run.stages.some((stage, index) => {
+        if (stage.status === "pending") return false;
+        const candidate = proposed[index];
+        return !candidate || candidate.id !== stage.id || candidate.parallelGroup !== stage.parallelGroup
+            || (stage.parallelGroup && candidate.retryTargetId !== stage.retryTargetId);
+    })) {
+        throw new MissionFlowError("Started stages in a parallel flow cannot be moved, removed, regrouped, or given a different branch retry route.");
+    }
     if (done.some((stage, index) => {
+        if (parallel) index = run.stages.indexOf(stage);
         const candidate = proposed[index];
         return !candidate || candidate.id !== stage.id || candidate.title !== stage.title
             || candidate.instructions !== stage.instructions || candidate.completionCriterion !== stage.completionCriterion
@@ -1278,7 +1408,7 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
     }
     const active = run.stages.find((stage) => stage.id === run.currentStageId);
     const activeIndex = done.length;
-    if (active && proposed[activeIndex]?.id !== active.id) {
+    if (!parallel && active && proposed[activeIndex]?.id !== active.id) {
         throw new MissionFlowError("The active stage must remain immediately after completed stages.");
     }
     if (active && !proposed.some((stage) => stage.id === active.id)) {
@@ -1289,7 +1419,13 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
     const removedById = new Map(removed.map((stage) => [stage.id, stage]));
     const nextStages = proposed.map((stage) => {
         const old = oldById.get(stage.id);
-        const updated = { ...old, ...stage };
+        const updated = { ...old, ...stage, ...(parallel ? {
+            parallelGroup: stage.parallelGroup,
+            retryTargetId: stage.retryTargetId,
+            requires: stage.requires,
+            manualApproval: stage.manualApproval,
+            userInput: stage.userInput,
+        } : {}) };
         if (updated.when && updated.manualApproval) {
             throw new MissionFlowError(`${updated.title}: Manual approval gates cannot have a stage condition.`);
         }
@@ -1304,6 +1440,10 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
             completedAt: null,
         };
     });
+    const startedGroups = new Set(run.stages.filter((stage) => stage.parallelGroup && stage.status !== "pending").map((stage) => stage.parallelGroup));
+    if (nextStages.some((stage) => stage.status === "pending" && startedGroups.has(stage.parallelGroup))) {
+        throw new MissionFlowError("Branches cannot be added to a started parallel group.");
+    }
     if (active && !nextStages.some((stage) => stage.id === active.id)) {
         throw new MissionFlowError("The active stage cannot be removed.");
     }
@@ -1353,16 +1493,23 @@ export function resolveConfiguredRunSuggestion(prev, accept, now = new Date().to
 
 export function resumeConfiguredRun(prev, attemptId, now = new Date().toISOString()) {
     if (!prev?.run || prev.run.status !== "paused") throw new MissionFlowError("There is no paused configured flow.");
+    if (prev.run.stages.some((stage) => stage.parallelGroup !== undefined)) normalizeRunStages(prev.run.stages);
     const state = clone(prev);
     const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
     if (!stage) throw new MissionFlowError("The paused run has no active stage.");
     state.run.status = "running";
     state.run.pauseReason = null;
     state.run.pauseRequested = false;
-    stage.status = "active";
-    stage.dispatchState = "ready";
+    if (stage.parallelGroup) {
+        activateBatch(state, stage, now, {
+            preserveFailures: parallelBranches(state.run).some((branch) => branch.status === "active"),
+        });
+    } else {
+        stage.status = "active";
+        stage.dispatchState = "ready";
+    }
     const flowStep = stepForRunStage(state, stage);
-    if (flowStep) {
+    if (flowStep && !stage.parallelGroup) {
         flowStep.status = "active";
         flowStep.updatedAt = now;
     }
@@ -1555,6 +1702,9 @@ export function childIds(state) {
     const ids = [
         ...(state?.steps ?? []).flatMap((s) => (s.children ?? []).map((c) => c.id)),
         ...(state?.children ?? []).map((c) => c.id),
+            ...[state?.run, ...(state?.runHistory ?? [])].flatMap((run) =>
+                [...(run?.stages ?? []), ...(run?.removedStages ?? [])].flatMap((stage) =>
+                    [stage.childSessionId, ...(stage.attemptHistory ?? []).map((attempt) => attempt.childSessionId)]).filter(Boolean)),
     ];
     return [...new Set(ids)];
 }
@@ -1839,12 +1989,13 @@ function exportableMissionSnapshot(state) {
     return snapshot;
 }
 
-function exportableRun({ mission, configurationName, createdAt, updatedAt, completedAt, status, stages, history, retryHistory, resolution }) {
+function exportableRun({ mission, configurationName, createdAt, updatedAt, completedAt, status, stages, removedStages, history, retryHistory, resolution }) {
+    const allStages = [...stages, ...(removedStages ?? [])];
     return {
         mission, configurationName, createdAt, updatedAt, completedAt, status, retryHistory, resolution,
-        stageTitles: Object.fromEntries([...(history ?? []).flatMap((revision) => revision.stages ?? []), ...stages]
+        stageTitles: Object.fromEntries([...(history ?? []).flatMap((revision) => revision.stages ?? []), ...allStages]
             .map(({ id, title }) => [id, title])),
-        stages: stages.map(({ id, title, attemptHistory }) => ({ id, title, attemptHistory })),
+        stages: allStages.map(({ id, title, attemptHistory }) => ({ id, title, attemptHistory })),
     };
 }
 
@@ -1881,10 +2032,13 @@ function runReminder(state) {
     return [
         `[Session Factory configured run] ${run.configurationName} — revision ${run.revision}.`,
         `Run status: ${run.status}${run.pauseReason ? ` (${run.pauseReason})` : ""}.`,
-        stage ? `Current stage: ${stage.title}.` : "There is no active stage.",
+        stage?.parallelGroup ? `Current parallel group: ${stage.parallelGroup}.`
+            : stage ? `Current stage: ${stage.title}.` : "There is no active stage.",
         run.status === "awaiting_approval"
             ? `A manual ${approval} is pending. Do not deploy or advance; wait for the user to approve, record a completed rollback, or stop the run in Session Flow.`
-            : "Session Factory owns the stage order. Do not advance stages yourself. Complete the current stage only with mission_flow_complete_configured_stage using the supplied stage ID, attempt ID, and verified evidence. Suggestions must use mission_flow_suggest_configured_run_edit and await user approval. The mission checklist is separate: keep using it for your own work inside the current stage.",
+            : stage?.parallelGroup
+                ? "Session Factory dispatches and verifies reports from coordinated child sessions. Do not perform branch work or report its results from the parent session."
+                : "Session Factory owns the stage order. Do not advance stages yourself. Complete the current stage only with mission_flow_complete_configured_stage using the supplied stage ID, attempt ID, and verified evidence. Suggestions must use mission_flow_suggest_configured_run_edit and await user approval. The mission checklist is separate: keep using it for your own work inside the current stage.",
     ];
 }
 

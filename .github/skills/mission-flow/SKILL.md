@@ -79,7 +79,11 @@ the previous answer. Rules below still apply: never mark a step done without ver
 ## Configured runs
 
 When the reminder says a **configured run** is active, Session Factory owns the ordered stages and
-dispatches one stage at a time. Carry out only the current stage, verify its completion criterion,
+dispatches one stage at a time unless consecutive stages share a parallel group. In the parent,
+follow the launch prompt to start each coordinated child once without waiting for its result;
+do not perform or report branch work yourself. In a child, follow the supplied branch prompt
+and report verified evidence to the parent using its exact message format.
+For a regular stage, carry out only the current stage, verify its completion criterion,
 and call `mission_flow_complete_configured_stage` with the exact IDs and evidence in the stage
 prompt. Do not start the next stage yourself. The run is separate from your mission checklist: keep
 using `mission_flow_set_plan` and `mission_flow_update_step` as usual to plan and track your own

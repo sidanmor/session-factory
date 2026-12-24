@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
+import { parallelGroupId, validateParallelGroups } from "./parallel-stages.mjs";
 import { buildCatalogStages, getCatalogStage, isRemovedStageId, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
 import { normalizeStageCondition } from "./stage-conditions.mjs";
 
@@ -48,7 +49,8 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
     const inputStages = Array.isArray(input?.stages) ? input.stages.filter((stage) => !isRemovedStageId(stage?.id)) : input?.stages;
     const stageIds = Array.isArray(input?.stageIds)
         ? input.stageIds
-        : (Array.isArray(inputStages) && inputStages.every((stage) => known.has(stage?.id) && stage.when === undefined)
+        : (Array.isArray(inputStages) && inputStages.every((stage) => known.has(stage?.id) && stage.when === undefined
+            && (stage.parallelGroup ?? undefined) === catalog.find((item) => item.id === stage.id)?.parallelGroup)
             ? inputStages.map((stage) => stage.id)
             : null);
     let stages;
@@ -59,13 +61,16 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
             throw userError(`A configuration must have between 1 and ${MAX_STAGES} stages.`);
         }
         const ids = new Set();
+        const hasParallelGroups = inputStages.some((stage) => stage?.parallelGroup);
         stages = inputStages.map((stage) => {
             const id = String(stage?.id ?? randomUUID());
             if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw userError("Stage IDs must be unique and contain only letters, numbers, _ or -.");
             ids.add(id);
             let when;
+            let parallelGroup;
             try {
                 when = normalizeStageCondition(stage?.when);
+                parallelGroup = parallelGroupId(stage?.parallelGroup);
             } catch (err) {
                 throw userError(err.message);
             }
@@ -75,8 +80,20 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
                 instructions: cleanInstructions(stage?.instructions, "Stage instructions", 4000),
                 completionCriterion: cleanInstructions(stage?.completionCriterion, "Completion criterion", 1000),
                 ...(when ? { when } : {}),
+                ...(parallelGroup ? { parallelGroup } : {}),
+                ...(hasParallelGroups ? {
+                    ...(stage.retryTargetId ? { retryTargetId: String(stage.retryTargetId) } : {}),
+                    ...(Array.isArray(stage.requires) ? { requires: stage.requires.map(String) } : {}),
+                    ...(stage.manualApproval ? { manualApproval: true } : {}),
+                    ...(stage.userInput ? { userInput: stage.userInput } : {}),
+                } : {}),
             };
         });
+        try {
+            validateParallelGroups(stages);
+        } catch (err) {
+            throw userError(err.message);
+        }
     }
     const now = new Date().toISOString();
     return {

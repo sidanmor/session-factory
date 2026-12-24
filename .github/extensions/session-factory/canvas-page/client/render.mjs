@@ -38,6 +38,7 @@ function runRevisionHistory(run) {
       if (!current) changes.push('Removed ' + stage.title);
       else if (stage.title !== current.title || stage.instructions !== current.instructions ||
           stage.completionCriterion !== current.completionCriterion ||
+          stage.parallelGroup !== current.parallelGroup ||
           JSON.stringify(stage.when ?? null) !== JSON.stringify(current.when ?? null)) changes.push('Updated ' + current.title);
     }
     for (const stage of next.stages) if (!before.has(stage.id)) changes.push('Added ' + stage.title);
@@ -57,13 +58,13 @@ function runPanel(run) {
   const rollbackControl = canRecordRollback ? '<button class="btn" data-run-action="rollback">Record rollback</button>' : '';
   const controls = run.status === 'running'
     ? '<button class="btn" data-run-edit>Edit flow</button>' +
-      (active?.dispatchState === 'sent'
+      (!active?.parallelGroup && active?.dispatchState === 'sent'
         ? (run.restartRequested ? '<button class="btn" disabled>Restart queued</button>' : '<button class="btn" data-run-action="restart">Restart stage</button>')
         : '') +
-      '<button class="btn" data-run-action="pause">' + (run.pauseRequested ? 'Pausing…' : 'Pause after stage') + '</button>' +
+      '<button class="btn" data-run-action="pause">' + (run.pauseRequested ? 'Pausing…' : active?.parallelGroup ? 'Pause group' : 'Pause after stage') + '</button>' +
       '<button class="btn danger" data-run-action="stop">Stop</button>'
     : run.status === 'paused'
-      ? '<button class="btn primary" data-run-action="resume">Resume / retry current stage</button>' +
+      ? '<button class="btn primary" data-run-action="resume">' + (active?.parallelGroup ? 'Resume / retry unfinished branches' : 'Resume / retry current stage') + '</button>' +
         '<button class="btn" data-run-edit>Edit flow</button>' +
         '<button class="btn danger" data-run-action="stop">Stop</button>'
       : run.status === 'awaiting_approval'
@@ -104,7 +105,7 @@ function factoryLink(run) {
   if (!run || !['running', 'paused', 'awaiting_approval'].includes(run.status)) return '';
   const stage = run.stages.find((item) => item.id === run.currentStageId);
   return '<div class="notice link"><span>Session Factory: <strong>' + esc(run.configurationName) + '</strong> · ' + esc(run.status.replace('_', ' ')) +
-    (stage ? ' · stage: ' + esc(stage.title) : '') + '</span>' +
+    (stage?.parallelGroup ? ' · parallel group: ' + esc(stage.parallelGroup) : stage ? ' · stage: ' + esc(stage.title) : '') + '</span>' +
     '<button class="btn" data-goto-scope="factory">Open Session Factory</button></div>';
 }
 function renderFactory(s) {
@@ -115,7 +116,7 @@ function renderFactory(s) {
     '<button class="btn" data-open-configurations>Configurations</button>' +
     '<button class="btn" data-open-run-history>Run history</button>') +
     '<p class="sub">The full pipeline, from planning and implementation to deployment and validation. ' +
-    'Session Factory runs one stage at a time; the agent tracks its own work for each stage in Current Mission.</p>';
+    'Session Factory runs stages in order and runs grouped branches in separate nested sessions.</p>';
   if (!run) {
     return head + '<div class="empty"><p><strong>No Session Factory run in this session yet.</strong></p>' +
       '<p class="muted">Start the default configuration, or open Configurations to choose, create or customize one for this repository.</p>' +
