@@ -117,11 +117,14 @@ function renderFactory(s) {
 }
 function supervisorPanel(s) {
   const recommendation = s.supervisor?.recommendation;
-  if (!recommendation) return '';
+  const alert = s.supervisor?.checkAlert;
+  if (!recommendation && !alert) return '';
   return '<div class="summary"><strong>Session Supervisor</strong>' +
-    (recommendation.step ? '<p>Step ' + esc(recommendation.step) + ': ' + esc(recommendation.title) + '</p>' : '') +
-    '<p>' + esc(recommendation.text) + '</p>' +
-    (recommendation.detail ? '<div class="muted">' + esc(recommendation.detail) + '</div>' : '') + '</div>';
+    (alert ? '<p><span class="badge blocked">Checks failing</span> Step ' + esc(alert.step) + ': ' + esc(alert.title) +
+      ' (' + alert.links.map((url) => esc(gitHubLabel(url))).join(', ') + ')</p>' : '') +
+    (recommendation?.step ? '<p>Step ' + esc(recommendation.step) + ': ' + esc(recommendation.title) + '</p>' : '') +
+    (recommendation ? '<p>' + esc(recommendation.text) + '</p>' : '') +
+    (recommendation?.detail ? '<div class="muted">' + esc(recommendation.detail) + '</div>' : '') + '</div>';
 }
 function render(s) {
   const auto = !!s.settings?.autoMissionFlow;

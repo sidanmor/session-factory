@@ -12,6 +12,24 @@ function pageHead(title, extras = '', actions = '') {
   return '<div class="page-head"><div class="title-line"><h1>' + title + '</h1>' + extras + '</div>' +
     (actions ? '<div class="actions">' + actions + '</div>' : '') + '</div>';
 }
+function gitHubLabel(url) {
+  return url.replace('https://github.com/', '').replace('/pull/', ' PR #').replace('/issues/', ' issue #');
+}
+function gitHubBadges(status) {
+  if (!status) return '';
+  const stateTone = { open: 'active', merged: 'done', closed: 'pending', unavailable: 'unavailable' };
+  const checksTone = { passing: 'done', pending: 'waiting', failing: 'blocked' };
+  const reviewLabel = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' };
+  const badge = (text, tone) => '<span class="badge ' + esc(tone) + '">' + esc(text) + '</span>';
+  return badge(status.state === 'unavailable' ? 'Status unavailable' : status.state, stateTone[status.state]) +
+    (status.checks ? badge('Checks ' + status.checks, checksTone[status.checks]) : '') +
+    (status.review ? badge(reviewLabel[status.review], status.review === 'APPROVED' ? 'done' : 'waiting') : '');
+}
+function stepGitHubStatuses(st) {
+  const statuses = (scope === 'session' ? sessionFlow : lastState)?.gitHubStatuses || {};
+  return (st.artifacts?.links || []).map(({ value }) => statuses[value]
+    ? '<span class="github-status">' + esc(gitHubLabel(value)) + ' ' + gitHubBadges(statuses[value]) + '</span>' : '').join(' ');
+}
 function stepMeta(st) {
   const bits = [];
   if (st.startedAt) bits.push('⏱ ' + duration(st.startedAt, st.finishedAt) + (st.finishedAt ? '' : ' so far'));
@@ -19,6 +37,8 @@ function stepMeta(st) {
   if (a.files?.length) bits.push(a.files.length + ' file' + (a.files.length === 1 ? '' : 's'));
   if (a.commits?.length) bits.push(a.commits.length + ' commit' + (a.commits.length === 1 ? '' : 's'));
   if (a.links?.length) bits.push(a.links.length + ' link' + (a.links.length === 1 ? '' : 's'));
+  const gitHub = stepGitHubStatuses(st);
+  if (gitHub) bits.push(gitHub);
   if (st.children?.length) bits.push(st.children.length + ' nested session' + (st.children.length === 1 ? '' : 's'));
   if (waitingOnChild(st)) bits.push('<span class="badge waiting">waiting on child</span>');
   if ((st.idleTurns || 0) >= 3 && st.status === 'active') bits.push('<span class="badge stalled">stalled</span>');
@@ -157,9 +177,11 @@ function timelineView(rows, emptyText) {
         '%" title="' + esc(stamp(r.start)) + ' → ' + esc(r.end ? stamp(r.end) : 'now') + ' (' + esc(duration(r.start, r.end)) + ')"></div></div>';
     }
     const attrs = r.clickable === false ? ' class="tl-row' + (r.child ? ' tl-child' : '') + '"' : clickAttrs(r, r.mission).replace('class="clickable"', 'class="clickable tl-row"');
+    const gitHub = stepGitHubStatuses(r);
     return '<div' + attrs + '><div class="tl-label">' + (r.child ? '' : '<span class="muted">' + r.number + '.</span> ') + esc(r.title) +
       (r.child && r.id ? ' <button type="button" class="btn open-btn" data-open-session="' + esc(r.id) + '" aria-label="Open nested session ' + esc(r.title.replace(/^↳ /, '')) + '">Open ↗</button>' : '') +
-      (r.start ? ' <span class="muted">' + esc(duration(r.start, r.end)) + '</span>' : '') + '</div>' + bar + '</div>';
+      (r.start ? ' <span class="muted">' + esc(duration(r.start, r.end)) + '</span>' : '') +
+      (gitHub ? '<div class="tl-github">' + gitHub + '</div>' : '') + '</div>' + bar + '</div>';
   }).join('');
   return '<div class="tl" aria-label="Timeline">' + body + '</div><div class="tl-axis"><span>' + esc(stamp(new Date(t0).toISOString())) + '</span><span>now</span></div>';
 }

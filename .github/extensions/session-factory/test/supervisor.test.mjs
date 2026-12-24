@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { carryLinks, createDraft, emptyState, recordPrompt, recordTurnEnd, setPlan, updateStep } from "../store.mjs";
+import { carryLinks, createDraft, emptyState, recordPrompt, recordToolActivity, recordTurnEnd, setPlan, updateStep } from "../store.mjs";
 import {
     isSupervisorRequest, recommendSupervisorAction, reviewSupervisorTurn, shouldReviewSupervisorTurn,
     SUPERVISOR_PREFIX, supervisorSnapshot,
@@ -51,6 +51,26 @@ test("Suggest finds unfinished validation; stalled steps and blockers get distin
     assert.equal(recommendSupervisorAction({ ...stalled, supervisorMode: "off" }), null);
     assert.equal(recommendSupervisorAction(recordTurnEnd(stalled, { outcome: "interrupted" })), null);
     assert.equal(recommendSupervisorAction(updateStep(stalled, { step: 2, status: "done", evidence: "Passed" })), null);
+});
+
+test("live check alerts follow open PRs on the active step and respect Off", async () => {
+    const pr = "https://github.com/example/project/pull/1";
+    const closed = "https://github.com/example/project/pull/2";
+    const unrelated = "https://github.com/example/project/pull/3";
+    const statuses = {
+        [pr]: { kind: "pr", state: "open", checks: "failing" },
+        [closed]: { kind: "pr", state: "closed", checks: "failing" },
+        [unrelated]: { kind: "pr", state: "open", checks: "failing" },
+    };
+    const state = recordToolActivity(updateStep(mission(), { step: 2, status: "active" }), { links: [pr, closed] });
+    const f = fixture(state);
+    await reviewSupervisorTurn(f.options);
+    const live = supervisorSnapshot(f.state(), statuses);
+    assert.deepEqual(live.checkAlert, { step: 2, title: "Run focused tests", links: [pr] });
+    assert.equal(live.recommendation.kind, "verify");
+    assert.equal(supervisorSnapshot(state, { ...statuses, [pr]: { ...statuses[pr], checks: "passing" } }).checkAlert, undefined);
+    assert.deepEqual(supervisorSnapshot({ ...state, supervisorMode: "off" }, statuses), { mode: "off" });
+    assert.equal(supervisorSnapshot(updateStep(state, { step: 2, status: "done", evidence: "Passed" }), statuses).checkAlert, undefined);
 });
 
 test("Guide sends one bounded, non-user message even when idle is processed twice", async () => {
