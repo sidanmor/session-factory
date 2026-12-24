@@ -18,6 +18,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events, and detects completion signals (tests passed, push, PR opened/merged). |
 | `.github/extensions/session-factory/github-status.mjs` | Reads and caches live PR and issue status through `gh`. |
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
+| `.github/extensions/session-factory/template-history.mjs` | Deterministic template suggestions from saved mission plans. |
 | `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
 | `.github/extensions/session-factory/export.mjs` | Mission and session exports: Markdown, Mermaid, PR descriptions, status updates, and postmortems. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
@@ -175,6 +176,15 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Templates.** *Templates* lists built-in plans (Bug fix, Feature + PR, Investigation, Refactor)
   and your own, saved from the current plan to `artifacts/templates.json`. Applying one when a
   plan exists starts a new mission and archives the current one.
+- **Suggested from history.** The Templates dialog shows up to five recurring plans from other
+  local sessions and archived missions (including this session's archives). Suggestions ignore
+  case, punctuation, and spacing differences in step and sub-step titles, preserve order, and
+  can group plans with one extra top-level step when at least three ordered steps match. Each
+  suggestion shows its occurrence count and median recorded duration for each completed step
+  and sub-step. If a step has no recorded durations, its median estimate is shown when available.
+  **Save as template** adds the checklist, including sub-steps, without applying it. Existing
+  templates with the same normalized checklist are not suggested. History is processed locally
+  without a model.
 - **Plan history and undo.** Every change to the current mission's plan — `mission_flow_set_plan`,
   `mission_flow_update_step`, `mission_flow_set_blocker`, or a template applied from the canvas — is
   recorded as a numbered revision with the mission, each step's and sub-step's status, evidence and

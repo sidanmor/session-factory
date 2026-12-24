@@ -55,15 +55,23 @@ export async function findTemplate(id, file = templatesFilePath()) {
 }
 
 /** Save (or replace by name) a user template without progress or evidence. */
-export async function saveUserTemplate({ name, steps }, file = templatesFilePath()) {
-    const cleanName = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+export async function saveUserTemplate({ name, steps, preserveExisting = false }, file = templatesFilePath()) {
+    let cleanName = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
     const cleanSteps = (steps ?? []).map(planStep).filter((s) => s.title).map((s) => s.subSteps?.length ? s : s.title);
     if (!cleanName) throw new Error("A template needs a name.");
     if (cleanSteps.length === 0) throw new Error("A template needs at least one step.");
-    const id = `user-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "template"}`;
-    const user = (await loadUserTemplates(file)).filter((t) => t.id !== id);
-    user.push({ id, name: cleanName, steps: cleanSteps });
-    const kept = user.slice(-MAX_USER_TEMPLATES);
+    const idFor = (label) => `user-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "template"}`;
+    const user = await loadUserTemplates(file);
+    let id = idFor(cleanName);
+    if (preserveExisting) {
+        const base = cleanName;
+        for (let n = 2; user.some((t) => t.id === id); n++) {
+            const suffix = ` (${n})`;
+            cleanName = base.slice(0, 60 - suffix.length).trimEnd() + suffix;
+            id = idFor(cleanName);
+        }
+    }
+    const kept = [...user.filter((t) => t.id !== id), { id, name: cleanName, steps: cleanSteps }].slice(-MAX_USER_TEMPLATES);
     await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     await writeFile(tmp, JSON.stringify(kept, null, 2), "utf-8");

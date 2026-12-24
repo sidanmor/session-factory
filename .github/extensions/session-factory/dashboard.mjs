@@ -33,13 +33,12 @@ export async function sessionName(dir) {
     }
 }
 
-export async function scanSessions(root, { currentSessionId, force = false, now = Date.now() } = {}) {
-    if (!force && cache && cache.root === root && now - cache.at < CACHE_MS) return cache.result;
+async function readSessionStates(root, project) {
     let entries;
     try {
         entries = await readdir(root, { withFileTypes: true });
     } catch (err) {
-        if (err?.code === "ENOENT") return { sessions: [], scannedAt: new Date(now).toISOString() };
+        if (err?.code === "ENOENT") return null;
         throw err;
     }
     const dirs = entries.filter((e) => e.isDirectory()).map((e) => join(root, e.name));
@@ -53,6 +52,26 @@ export async function scanSessions(root, { currentSessionId, force = false, now 
         const state = await loadState(file, { onWarning: () => {} }).catch(() => null);
         if (!state?.mission) return null;
         const id = dir.split(/[\\/]/).pop();
+        return project(state, id, dir);
+    });
+    return found.filter(Boolean);
+}
+
+export async function scanMissionHistory(root, { currentSessionId } = {}) {
+    const timing = ({ title, status, startedAt, finishedAt }) => ({ title, status, startedAt, finishedAt });
+    const sessions = await readSessionStates(root, (state, id) => [
+        ...(Array.isArray(state.pastMissions) ? state.pastMissions : []),
+        ...(id === currentSessionId ? [] : [state]),
+    ].filter((mission) => !mission?.draft && Array.isArray(mission?.steps))
+        .map(({ steps }) => ({ steps: steps.map((step) => ({
+            ...timing(step), estimateMinutes: step.estimateMinutes, subSteps: step.subSteps?.map(timing),
+        })) })));
+    return sessions?.flat() ?? [];
+}
+
+export async function scanSessions(root, { currentSessionId, force = false, now = Date.now() } = {}) {
+    if (!force && cache && cache.root === root && now - cache.at < CACHE_MS) return cache.result;
+    const found = await readSessionStates(root, async (state, id, dir) => {
         const active = activeStep(state);
         const stalled = stalledStep(state);
         return {
@@ -72,7 +91,8 @@ export async function scanSessions(root, { currentSessionId, force = false, now 
             updatedAt: state.updatedAt,
         };
     });
-    const sessions = found.filter(Boolean).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    if (!found) return { sessions: [], scannedAt: new Date(now).toISOString() };
+    const sessions = found.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     const result = { sessions, scannedAt: new Date(now).toISOString() };
     cache = { root, at: now, result };
     return result;
