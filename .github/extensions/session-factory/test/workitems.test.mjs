@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { validateState } from "../schema.mjs";
 import { contextReminder, setPlan, summarize, updateStep } from "../store.mjs";
 import {
     applySyncResult, createCliRunner, linkWorkItem, MARKER_END, MARKER_START, parseManagedChecks,
@@ -196,4 +197,50 @@ test("Missing or failing CLIs are reported without throwing", async () => {
     const real = await createCliRunner()("session-factory-missing-cli-for-tests", ["--version"]);
     assert.equal(real.ok, false);
     assert.equal(real.missing, true);
+});
+
+test("Work-item links and sync state survive schema validation; malformed ones are dropped", async () => {
+    const cli = fakeCli({ issues: { "o/r#7": {} }, items: { 5: { state: "New" } } });
+    let state = linkWorkItem(mission(), { provider: "github", repo: "o/r", number: 7, mode: "checklist" });
+    state = linkWorkItem(state, { provider: "ado", id: 5, org: "https://dev.azure.com/contoso" });
+    state = linkWorkItem(state, { provider: "github", step: 2, number: 9 });
+    ({ state } = await sync(state, cli));
+    const roundTrip = validateState(JSON.parse(JSON.stringify(state)));
+    assert.deepEqual(roundTrip.repairs, []);
+    assert.deepEqual(roundTrip.state.workItems, state.workItems);
+    assert.deepEqual(roundTrip.state.steps[1].workItem, { github: { repo: "o/r", number: 9 } });
+
+    const broken = JSON.parse(JSON.stringify(state));
+    broken.workItems.ado.org = "https://evil.example.com/x";
+    broken.workItems.hints = [{ text: "ok" }, "bad"];
+    broken.steps[1].workItem.github.repo = "o/r && calc";
+    const repaired = validateState(broken);
+    assert.equal(repaired.state.workItems.ado, undefined);
+    assert.equal(repaired.state.workItems.github.number, 7);
+    assert.deepEqual(repaired.state.workItems.hints.map((h) => h.text), ["ok"]);
+    assert.equal(repaired.state.steps[1].workItem, undefined);
+    assert.equal(repaired.repairs.length, 3);
+
+    const noLinks = validateState({ ...JSON.parse(JSON.stringify(state)), workItems: { enabled: true, github: { repo: "o/r" } } });
+    assert.equal(noLinks.state.workItems, undefined);
+    assert.equal(noLinks.state.steps[1].workItem, undefined, "step links need the mission opt-in");
+});
+
+test("Sub-steps sync as nested task-list items and external sub-step ticks become hints", async () => {
+    let state = setPlan(null, { mission: "Ship", steps: [{ title: "Build", subSteps: ["Compile", "Package"] }, "Release"] });
+    state = updateStep(state, { step: 1, subStep: 1, status: "done", evidence: "compiled" });
+    state = linkWorkItem(state, { provider: "github", repo: "o/r", number: 7, mode: "checklist" });
+    const cli = fakeCli({ issues: { "o/r#7": { body: "" } } });
+    ({ state } = await sync(state, cli));
+    const body = JSON.parse(cli.writes()[0].input).body;
+    assert.match(body, /- \[ \] Build\n  - \[x\] Compile\n  - \[ \] Package\n- \[ \] Release/);
+    assert.deepEqual(parseManagedChecks(body), [false, true, false, false]);
+
+    const ticked = body.replace("  - [ ] Package", "  - [x] Package");
+    const external = fakeCli({ issues: { "o/r#7": { body: ticked } } });
+    ({ state } = await sync(state, external, { now: at(61) }));
+    assert.equal(external.writes().length, 0, "the sub-step tick is preserved");
+    assert.match(state.workItems.hints[0].text, /Sub-step "Package" of "Build" was ticked/);
+    assert.equal(state.steps[0].subSteps[1].status, "pending");
+    assert.deepEqual(validateState(JSON.parse(JSON.stringify(state))).repairs, []);
 });

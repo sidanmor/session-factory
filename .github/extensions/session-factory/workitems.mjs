@@ -13,6 +13,10 @@
 import { exec, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { MAX_ACTIVITY, MissionFlowError, progress } from "./store.mjs";
+import {
+    WORK_ITEM_ADO_ORG_RE as ADO_ORG_RE, WORK_ITEM_ADO_STATE_RE as ADO_STATE_RE, WORK_ITEM_GITHUB_MODES as GITHUB_MODES,
+    WORK_ITEM_REPO_RE as REPO_RE,
+} from "./schema.mjs";
 
 export const DEFAULT_MIN_INTERVAL_SECONDS = 60;
 export const MIN_MANUAL_INTERVAL_SECONDS = 10;
@@ -21,10 +25,6 @@ export const DEFAULT_ADO_STATES = Object.freeze({ pending: "New", active: "Activ
 export const MARKER_START = "<!-- session-factory:mission-flow:start -->";
 export const MARKER_END = "<!-- session-factory:mission-flow:end -->";
 const CLOSED_ADO_STATES = ["closed", "done", "removed", "resolved", "completed"];
-const GITHUB_MODES = ["comment", "checklist"];
-const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
-const ADO_ORG_RE = /^https:\/\/(dev\.azure\.com\/[\w.-]+|[\w-]+\.visualstudio\.com)\/?$/;
-const ADO_STATE_RE = /^[A-Za-z][\w .-]{0,40}$/;
 
 function clone(state) {
     return structuredClone(state);
@@ -171,28 +171,48 @@ function safeText(text) {
 }
 
 /**
- * The managed checklist block. `keepChecked` holds lower-cased titles whose
- * box a person ticked on GitHub; sync preserves those ticks instead of reverting them.
+ * Every task-list item in render order: each step, then its sub-steps as
+ * nested items. `key` identifies an item across syncs by its title path.
+ */
+export function checklistItems(state) {
+    return state.steps.flatMap((step) => {
+        const key = step.title.toLowerCase();
+        return [
+            { key, depth: 0, item: step, title: step.title },
+            ...(step.subSteps ?? []).map((sub) => ({
+                key: `${key}\u0000${sub.title.toLowerCase()}`, depth: 1, item: sub, title: sub.title, parent: step.title,
+            })),
+        ];
+    });
+}
+
+function itemLine({ depth, item }, checked, repo) {
+    const title = safeText(item.title);
+    const refs = [];
+    if (item.workItem?.github) {
+        const g = item.workItem.github;
+        refs.push(g.repo === repo ? `#${g.number}` : `${g.repo}#${g.number}`);
+    }
+    if (item.workItem?.ado) refs.push(`AB#${item.workItem.ado.id}`);
+    const suffix = item.status === "active" ? " _(in progress)_"
+        : item.status === "blocked" ? ` _(blocked${item.note ? `: ${safeText(item.note)}` : ""})_`
+            : item.status === "skipped" ? " _(skipped)_" : "";
+    const label = item.status === "skipped" ? `~~${title}~~` : title;
+    return `${"  ".repeat(depth)}- [${checked ? "x" : " "}] ${label}${suffix}${refs.length ? ` (${refs.join(", ")})` : ""}`;
+}
+
+/**
+ * The managed checklist block. `keepChecked` holds item keys (see
+ * checklistItems) whose box a person ticked on GitHub; sync preserves those
+ * ticks instead of reverting them.
  */
 export function renderChecklist(state, keepChecked = new Set()) {
     const { done, total } = progress(state);
     const repo = state.workItems?.github?.repo;
     const lines = [MARKER_START, `**Session Factory mission flow** — ${done}/${total} steps done`, "", `> ${safeText(state.mission)}`, ""];
-    state.steps.forEach((step) => {
-        const title = safeText(step.title);
-        const checked = step.status === "done" || keepChecked.has(step.title.toLowerCase());
-        const refs = [];
-        if (step.workItem?.github) {
-            const g = step.workItem.github;
-            refs.push(g.repo === repo ? `#${g.number}` : `${g.repo}#${g.number}`);
-        }
-        if (step.workItem?.ado) refs.push(`AB#${step.workItem.ado.id}`);
-        const suffix = step.status === "active" ? " _(in progress)_"
-            : step.status === "blocked" ? ` _(blocked${step.note ? `: ${safeText(step.note)}` : ""})_`
-                : step.status === "skipped" ? " _(skipped)_" : "";
-        const label = step.status === "skipped" ? `~~${title}~~` : title;
-        lines.push(`- [${checked ? "x" : " "}] ${label}${suffix}${refs.length ? ` (${refs.join(", ")})` : ""}`);
-    });
+    for (const entry of checklistItems(state)) {
+        lines.push(itemLine(entry, entry.item.status === "done" || keepChecked.has(entry.key), repo));
+    }
     if (state.blocker) lines.push("", `**Blocked:** ${safeText(state.blocker.reason)}`);
     lines.push("", "_Mirrored from the Copilot session's mission flow by Session Factory. Not authoritative._", MARKER_END);
     return lines.join("\n");
@@ -337,21 +357,26 @@ async function syncGithub(state, github, { cli, result, complete }) {
 
     const keep = new Set();
     const lastChecks = github.lastChecks ?? [];
+    const items = checklistItems(state);
     if (mode === "checklist") {
+        // Checkboxes map to the previously pushed items by position (steps and nested sub-steps alike).
         parseManagedChecks(issue.body).forEach((checked, i) => {
             const prior = lastChecks[i];
             if (!checked || !prior || (prior.checked && !prior.external)) return;
-            const step = state.steps.find((s) => s.title.toLowerCase() === prior.title.toLowerCase());
-            if (!step || step.status === "done") return;
-            keep.add(step.title.toLowerCase());
-            result.hints.push(`Step "${step.title}" was ticked on GitHub issue ${repo}#${number}. Verify it before marking the step done.`);
+            const priorKey = prior.sub === undefined ? prior.title.toLowerCase() : `${prior.title.toLowerCase()}\u0000${prior.sub.toLowerCase()}`;
+            const entry = items.find((x) => x.key === priorKey);
+            if (!entry || entry.item.status === "done") return;
+            keep.add(entry.key);
+            const label = entry.parent ? `Sub-step "${entry.title}" of "${entry.parent}"` : `Step "${entry.title}"`;
+            result.hints.push(`${label} was ticked on GitHub issue ${repo}#${number}. Verify it before marking it done.`);
         });
     }
     const block = renderChecklist(state, keep);
-    out.lastChecks = state.steps.map((s) => ({
-        title: s.title,
-        checked: s.status === "done" || keep.has(s.title.toLowerCase()),
-        ...(keep.has(s.title.toLowerCase()) ? { external: true } : {}),
+    out.lastChecks = items.map((entry) => ({
+        title: entry.parent ?? entry.title,
+        ...(entry.parent ? { sub: entry.title } : {}),
+        checked: entry.item.status === "done" || keep.has(entry.key),
+        ...(keep.has(entry.key) ? { external: true } : {}),
     }));
     const digest = hash(`${mode}\n${block}`);
     if (digest === github.lastPushedHash && (mode !== "comment" || github.commentId)) return out;

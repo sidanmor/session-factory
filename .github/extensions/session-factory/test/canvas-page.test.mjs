@@ -331,6 +331,23 @@ test("the split custom-stage editor submits a condition and the graph escapes it
     assert.equal(graph.match(/class="wf-edge done"/g).length, 2);
 });
 
+test("the work-items panel shows escaped links, sync errors and non-binding hints", async () => {
+    const s = { ...stateOf(plan()), workItems: {
+        enabled: true, github: { repo: "o/r", number: 7, mode: "comment", url: "javascript:alert(1)" }, ado: { id: 5, state: "Active" },
+        lastSyncAt: null, lastError: "gh <failed>", hints: [{ at: "x", text: "Issue <closed>" }],
+    } };
+    const page = await bootCanvas({ state: s });
+    const html = page.evaluate(`render(${JSON.stringify(s)})`);
+    assert.match(html, /<strong>Work items<\/strong> GitHub o\/r#7 \(comment\) · ADO 5 · Active/);
+    assert.doesNotMatch(html, /javascript:/);
+    assert.match(html, /Last sync: never/);
+    assert.match(html, /gh &lt;failed&gt;/);
+    assert.match(html, /External hint \(not applied\): Issue &lt;closed&gt;/);
+    const linked = page.evaluate(`render(${JSON.stringify({ ...s, workItems: { ...s.workItems, github: { ...s.workItems.github, url: "https://github.com/o/r/issues/7" } } })})`);
+    assert.match(linked, /<a href="https:\/\/github.com\/o\/r\/issues\/7" target="_blank"/);
+    assert.doesNotMatch(page.evaluate(`render(${JSON.stringify(stateOf(plan()))})`), /Work items/);
+});
+
 test("the client script boots, polls ./state with the token and renders the current mission escaped", async () => {
     const page = await bootCanvas({ state: stateOf(plan()) });
     const state = page.requests.find((r) => r.path === "./state");

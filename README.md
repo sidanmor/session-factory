@@ -161,10 +161,13 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
   - `checklist`: a task list between `<!-- session-factory:mission-flow:start/end -->` markers in
     the issue body. The rest of the body is untouched.
 
-  Linked step issues appear as `#N` and ADO items as `AB#N`. The ADO item's state follows the
+  Linked step issues appear as `#N` and ADO items as `AB#N`. Sub-steps are mirrored as nested
+  task-list items under their step. They cannot be linked to work items, and they do not affect
+  ADO states. The ADO item's state follows the
   mission: `New` until a step starts, `Active` while work is in progress, and `Closed` when every
-  step is done. Linked ADO child items follow their step the same way. Override the state names
-  with `states: { pending, active, done }`, for example `Done` for Scrum or Basic.
+  step is done. Linked ADO child items follow their step the same way. These are Agile process
+  names; the process template is not detected, so override them with
+  `states: { pending, active, done }`, for example `Done` for Scrum or Basic.
 - **Pull (work item → session), never binding.** A closed mission issue or ADO item, a closed
   step issue or child item, or a checklist box someone ticked on GitHub becomes an **external hint**.
   Hints appear in the canvas, in `mission_flow_get`, and in the per-prompt reminder. They never
@@ -179,6 +182,11 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
   (Azure CLI with the `azure-devops` extension; `org` defaults to `az devops configure`). A
   missing CLI or failed call is recorded as the last sync error and shown in the canvas.
   It never fails the turn or changes the mission.
+- **Stored state.** Links and sync state live in `mission-flow.json` as `workItems` (mission) and
+  `steps[].workItem`. Schema validation drops any link that doesn't match the expected shape:
+  repository `owner/name`, positive integer IDs, an `https://dev.azure.com/<org>` or
+  `*.visualstudio.com` organization, and plain state names. Dropped links are never passed to a
+  CLI. If no valid mission link remains, sync is turned off.
 
 ## Step details and more
 
