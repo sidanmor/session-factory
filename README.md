@@ -293,12 +293,14 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Export.** Choose **Current Mission** or **Full Session**, then preview, copy, or save to
   `files/session-factory/exports/` in the session workspace. Formats include the **Markdown**
   checklist, **Mermaid** flowchart, and three reports:
-  - **PR description** (`.md`): summary, steps with evidence, recorded files and commits,
+  - **PR description** (`.md`): summary, steps and sub-steps with evidence, recorded files and commits,
     and test or validation notes. A recorded check command alone does not establish a result.
   - **Status update** (`.txt`): a short, plain-text digest for Teams or Slack. Full Session
-    includes overall progress and focuses the digest on the latest mission.
+    includes overall progress and focuses the digest on the latest mission, with a sub-step
+    progress line when available.
   - **Postmortem** (`.md`): a chronological timeline of recorded events, blockers, configured
-    retry routes, and rollback evidence. Older archives may not have run or blocker history.
+    retry routes and rollback evidence (including retained runs in Full Session), plus plan
+    revisions and estimated vs. actual time for completed steps when available.
 
   Reports use recorded session evidence, not a live Git diff or CI query. Review the preview
   before sharing it.

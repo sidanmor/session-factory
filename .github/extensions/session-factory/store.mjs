@@ -1795,9 +1795,11 @@ function exportableMissionSnapshot(state) {
     return snapshot;
 }
 
-function exportableRun({ id, mission, createdAt, completedAt, status, stages, retryHistory, resolution }) {
+function exportableRun({ mission, configurationName, createdAt, updatedAt, completedAt, status, stages, history, retryHistory, resolution }) {
     return {
-        id, mission, createdAt, completedAt, status, retryHistory, resolution,
+        mission, configurationName, createdAt, updatedAt, completedAt, status, retryHistory, resolution,
+        stageTitles: Object.fromEntries([...(history ?? []).flatMap((revision) => revision.stages ?? []), ...stages]
+            .map(({ id, title }) => [id, title])),
         stages: stages.map(({ id, title, attemptHistory }) => ({ id, title, attemptHistory })),
     };
 }

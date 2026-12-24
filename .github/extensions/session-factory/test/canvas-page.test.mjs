@@ -88,6 +88,8 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
         if (path === "./run?history=1") return respond(runHistory);
         if (path === "./run" && opts.method === "POST") return respond(state);
         if (path === "./plan-history") return respond(opts.method === "POST" ? state : planHistory);
+        if (path.startsWith("./export?")) return respond({ text: `Preview for ${path}` });
+        if (path === "./export" && opts.method === "POST") return respond({ file: "session-postmortem.md" });
         return respond({});
     };
     const context = vm.createContext({
@@ -102,6 +104,25 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
     const evaluate = (expression) => vm.runInContext(expression, context);
     return { html, doc, el: (id) => doc.getElementById(id), viewButtons, scopeButtons, requests, intervals, evaluate, context };
 }
+
+test("the split export dialog previews, copies, and saves the selected report", async () => {
+    const { el, requests, context } = await bootCanvas({ state: stateOf(plan()) });
+    let copied;
+    context.navigator = { clipboard: { writeText: async (text) => { copied = text; } } };
+    el("ex-scope").value = "mission";
+    el("ex-format").value = "markdown";
+    el("export-btn").fire("click");
+    await flush();
+    el("ex-scope").value = "session";
+    el("ex-format").value = "postmortem";
+    await el("ex-format").onchange();
+    assert.equal(el("ex-text").value, "Preview for ./export?scope=session&format=postmortem");
+    await el("ex-copy").onclick();
+    assert.equal(copied, el("ex-text").value);
+    await el("ex-save").onclick();
+    assert.deepEqual(requests.at(-1).body, { scope: "session", format: "postmortem" });
+    assert.equal(el("ex-msg").textContent, "Saved to session-postmortem.md");
+});
 
 const stateOf = (mission, settings = {}) => ({
     ...summarize(mission),
