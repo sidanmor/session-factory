@@ -394,7 +394,7 @@ test("manual step details offer Ask Copilot actions, including a nested session,
     assert.match(html, /Continue this step/);
     assert.match(html, /data-ask="nested"[^>]*>Start in nested session</);
 });
-test("All Sessions is a standalone toolbar button between Timeline and Templates", async () => {
+test("All Sessions and Team are standalone toolbar buttons between Timeline and Templates", async () => {
     const { renderPage } = await import("../canvas-page.mjs");
     const html = renderPage("test-token");
     const scopeSegment = html.match(/<div class="seg" role="group" aria-label="Flow scope">([\s\S]*?)<\/div>/)?.[1];
@@ -402,7 +402,7 @@ test("All Sessions is a standalone toolbar button between Timeline and Templates
     assert.match(scopeSegment, /data-scope="mission"/);
     assert.match(scopeSegment, /data-scope="session"/);
     assert.doesNotMatch(scopeSegment, /data-scope="dashboard"/);
-    assert.match(html, /<button[^>]*id="view-timeline"[^>]*>Timeline<\/button>\s*<\/div>\s*<button[^>]*data-scope="dashboard"[^>]*>All Sessions<\/button>\s*<div class="tb-actions">\s*<button[^>]*id="templates-btn"/);
+    assert.match(html, /<button[^>]*id="view-timeline"[^>]*>Timeline<\/button>\s*<\/div>\s*<button[^>]*data-scope="dashboard"[^>]*>All Sessions<\/button>\s*<button[^>]*data-scope="team"[^>]*>Team<\/button>\s*<div class="tb-actions">\s*<button[^>]*id="templates-btn"/);
 });
 test("configuration and live-run controls are present and the canvas script parses", async () => {
     const { renderPage } = await import("../canvas-page.mjs");

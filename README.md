@@ -23,6 +23,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
 | `.github/extensions/session-factory/export.mjs` | Mission and session exports: Markdown, Mermaid, PR descriptions, status updates, and postmortems. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
+| `.github/extensions/session-factory/team-dashboard.mjs` | Opt-in publishing and reading of Team summaries via GitHub. |
 | `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
 | `.github/extensions/session-factory/canvas-page.mjs` | Canvas page entry: `renderPage(token)` assembles the HTML from the `canvas-page/` modules below. |
 | `.github/extensions/session-factory/canvas-page/styles.mjs` | Canvas page styles. |
@@ -349,6 +350,38 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 
 All canvas endpoints other than `/state` require the per-server token, and `/state` includes child-session
 summaries only when the token is sent.
+
+### Team dashboard
+
+**Team** is separate from **All Sessions**. It reads shared snapshots only when opened or
+refreshed. Nothing is shared by default. To opt in, create
+`$COPILOT_HOME/extensions/session-factory/artifacts/team-dashboard.json` (`~/.copilot` is the
+default Copilot home). This is a personal file, not a repo setting. Use one GitHub.com backend:
+
+- **Secret Gists:** `{"type":"gist","publishGist":"<your-gist-id>","readGists":["<teammate-gist-id>"]}`.
+  Create a secret Gist you own before publishing. Each teammate uses a separate Gist and shares
+  its ID out of band. Include your own ID in `readGists` to see your snapshot, or omit `publishGist`
+  to read without publishing. The extension updates only `session-factory-summary.json`.
+  Secret Gists are unlisted, **not private**: anyone with the link can read them.
+- **Repository branch:** `{"type":"repository","repository":"owner/repo","branch":"team-status"}`.
+  Use an existing branch and share the same setting with teammates. Publishing makes a commit
+  on that branch at `.github/session-factory/team/<github-login>.json`; it does not edit your
+  local checkout. Reading lists the summaries on that branch. Use a private repo for restricted
+  visibility and a dedicated branch that permits authorized teammates to write.
+
+Both backends use the existing GitHub CLI sign-in (`gh auth login --hostname github.com`).
+The account needs permission to read configured sources and, for publishing, to edit the Gist
+or write repo contents on the chosen branch. Do not put credentials in the config.
+
+With a mission plan set, open **Team → Publish summary**. Enter short labels written for
+teammates and optionally include GitHub PR links recorded for the current mission. The preview
+shows the exact snapshot: labels, done/total progress, active-step number (if any), blocked/stalled
+flags, optional PR URLs, and snapshot time. It does not copy prompts, command output, mission or
+step text, evidence, local paths, or blocker reasons. Do not type sensitive data into the labels.
+Only **Confirm and publish** sends the preview. Each publish replaces the previous snapshot
+for that account/destination, but repository and Gist history may remain. Removing local
+configuration stops access through the canvas; it does not delete anything previously shared.
+
 ## Automatic mission flow
 
 A global setting, **on by default**, toggled from the canvas ⚙ settings button and stored in

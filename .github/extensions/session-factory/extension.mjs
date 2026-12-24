@@ -115,6 +115,7 @@ import {
 } from "./configurations.mjs";
 import { exportFilename, exportFlow, normalizeExportFormat } from "./export.mjs";
 import { scanMissionHistory, scanSessions } from "./dashboard.mjs";
+import { loadTeamConfig, readTeamSummaries, teamDestination, teamPublisher, TeamDashboardError } from "./team-dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
@@ -748,6 +749,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
     // Writes need this per-server token, which only the served page knows.
     const token = randomBytes(16).toString("hex");
     const gitHubStatuses = createGitHubStatusCache();
+    const publisher = teamPublisher();
     const getRepoRoot = () => findRepoRoot(getWorkingDirectory());
     const server = createServer(async (req, res) => {
         const sendJson = (status, value) => {
@@ -761,7 +763,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
             const ws = workspaceOrNull(live);
             const url = new URL(req.url ?? "/", "http://127.0.0.1");
             const authorized = req.headers["x-session-factory-token"] === token;
-            const protectedRoutes = ["/session-flow", "/step-estimate", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session", "/supervisor", "/plan-history"];
+            const protectedRoutes = ["/session-flow", "/step-estimate", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session", "/supervisor", "/plan-history", "/team"];
             if (protectedRoutes.includes(url.pathname) && !authorized) {
                 sendJson(403, { error: "forbidden" });
                 return;
@@ -1030,6 +1032,29 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     force: url.searchParams.get("force") === "1",
                 }));
                 return;
+            }
+            if (url.pathname === "/team") {
+                try {
+                    const config = await loadTeamConfig();
+                    const destination = teamDestination(config);
+                    if (req.method === "GET") {
+                        return sendJson(200, { configured: !!config, destination, ...(await readTeamSummaries(config)) });
+                    }
+                    if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
+                    const body = await readJsonBody(req);
+                    if (body?.action === "preview") {
+                        const state = ws ? await loadState(missionFilePath(ws)) : null;
+                        return sendJson(200, publisher.preview(config, ws, state, body));
+                    }
+                    if (body?.action === "publish") {
+                        await publisher.confirm(config, ws, body.id);
+                        return sendJson(200, { published: true });
+                    }
+                    return sendJson(400, { error: "Unknown Team action." });
+                } catch (err) {
+                    if (err instanceof TeamDashboardError) return sendJson(400, { error: err.message });
+                    throw err;
+                }
             }
             if (url.pathname === "/state") {
                 const state = ws ? await loadState(missionFilePath(ws)) : null;
