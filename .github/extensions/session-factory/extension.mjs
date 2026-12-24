@@ -266,13 +266,20 @@ function asToolResult(state, headline) {
         `Active step: ${s.activeStep ? `${s.activeStep.number}. ${s.activeStep.title}` : "none"}`,
         `Blocker: ${s.blocker ? `${s.blocker.step ? `step ${s.blocker.step}: ` : ""}${s.blocker.reason}` : "none"}`,
         "Steps:",
-        ...s.steps.map((st) => `  ${st.number}. [${st.status}] ${st.title}${st.evidence ? ` (evidence: ${st.evidence})` : ""}${st.note ? ` (note: ${st.note})` : ""}`),
+        ...s.steps.flatMap((st) => [
+            `  ${toolStepLine(st.number, st)}${st.subStepProgress ? ` (${st.subStepProgress.done}/${st.subStepProgress.total} sub-steps done)` : ""}`,
+            ...(st.subSteps ?? []).map((sub, i) => `    ${toolStepLine(`${st.number}.${i + 1}`, sub)}`),
+        ]),
     ];
     if (s.turn?.lastOutcome && s.turn.lastOutcome !== "completed") {
         lines.push(`Previous turn outcome: ${s.turn.lastOutcome}`);
     }
     lines.push(...runLines(s.run));
     return lines.join("\n");
+}
+
+function toolStepLine(number, st) {
+    return `${number}. [${st.status}] ${st.title}${st.evidence ? ` (evidence: ${st.evidence})` : ""}${st.note ? ` (note: ${st.note})` : ""}`;
 }
 
 function toolHandler(fn) {
@@ -302,7 +309,7 @@ const tools = [
     {
         name: "mission_flow_set_plan",
         description:
-            "Create or revise the current mission as one linear checklist. Revising keeps status and evidence for unchanged step titles. For a distinct goal, set newMission to true to archive the previous plan in Full Session.",
+            "Create or revise the current mission as an ordered checklist with optional one-level sub-steps. Revisions keep status and evidence for matching titles. For a distinct goal, set newMission to true to archive the previous plan in Full Session.",
         parameters: {
             type: "object",
             properties: {
@@ -310,8 +317,21 @@ const tools = [
                 newMission: { type: "boolean", description: "True for a distinct goal; omit for a revision of the current mission." },
                 steps: {
                     type: "array",
-                    items: { type: "string" },
-                    description: "Ordered step titles (short, outcome-oriented). No branching or sub-steps.",
+                    items: {
+                        anyOf: [
+                            { type: "string" },
+                            {
+                                type: "object",
+                                properties: {
+                                    title: { type: "string" },
+                                    subSteps: { type: "array", items: { type: "string" } },
+                                },
+                                required: ["title"],
+                                additionalProperties: false,
+                            },
+                        ],
+                    },
+                    description: "Ordered step titles or {title, subSteps} objects. Omit subSteps to keep a matching step's checklist; pass [] to clear it.",
                 },
             },
             required: ["mission", "steps"],
@@ -324,11 +344,12 @@ const tools = [
     {
         name: "mission_flow_update_step",
         description:
-            "Set one step's status (pending | active | done | blocked | skipped). Only one step is active at a time. `done` REQUIRES `evidence` describing what you verified (tests run, file inspected, command output); never mark done just because a reply or summary claims it. `blocked` requires a `note`.",
+            "Set the status of a step or one of its sub-steps. Only one parent step is active at a time; sub-step updates do not change parent status or the mission blocker. `done` REQUIRES verified `evidence`; `blocked` requires a `note`.",
         parameters: {
             type: "object",
             properties: {
                 step: { type: "integer", minimum: 1, description: "1-based step number." },
+                subStep: { type: "integer", minimum: 1, description: "Optional 1-based sub-step number within the parent step." },
                 status: { type: "string", enum: ["pending", "active", "done", "blocked", "skipped"] },
                 evidence: { type: "string", description: "Required for done: concrete verification performed." },
                 note: { type: "string", description: "Short note; required for blocked (the blocker reason)." },
@@ -337,7 +358,8 @@ const tools = [
         },
         handler: toolHandler(async (ws, args) => {
             const next = await withState(ws, (cur) => updateStep(cur, args));
-            return asToolResult(next, `Step ${args.step} updated.`);
+            const label = args.subStep === undefined ? `Step ${args.step}` : `Sub-step ${args.step}.${args.subStep}`;
+            return asToolResult(next, `${label} updated.`);
         }),
     },
     {
@@ -765,7 +787,9 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     const state = ws ? await loadState(missionFilePath(ws)) : null;
                     if (!state?.steps?.length) return sendJson(400, { error: "There is no plan to save as a template." });
                     try {
-                        const saved = await saveUserTemplate({ name: body.name, steps: state.steps.map((s) => s.title) });
+                        const steps = state.steps.map((s) => s.subSteps?.length
+                            ? { title: s.title, subSteps: s.subSteps.map((sub) => sub.title) } : s.title);
+                        const saved = await saveUserTemplate({ name: body.name, steps });
                         return sendJson(200, { template: saved });
                     } catch (err) {
                         return sendJson(400, { error: err.message });

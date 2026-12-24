@@ -56,6 +56,65 @@ import { buildCatalogStages, mergeCatalog, STAGE_CATALOG } from "../stage-catalo
 
 const plan = () => setPlan(null, { mission: "Ship feature", steps: ["Design", "Build", "Test"] });
 
+test("sub-step updates roll up without changing the parent status, blocker, or mission counts", () => {
+    const planned = setPlan(null, {
+        mission: "Ship feature", steps: ["Design", { title: "Build", subSteps: ["Compile", "Package"] }],
+    });
+    let state = updateStep(planned, { step: 1, status: "active" });
+    state = updateStep(state, { step: 2, subStep: 1, status: "active" }, "2026-01-01T00:00:00Z");
+    assert.equal(summarize(state).activeStep.title, "Design");
+    assert.equal(state.steps[1].subSteps[0].startedAt, "2026-01-01T00:00:00Z");
+    assert.throws(() => updateStep(state, { step: 2, subStep: 1, status: "done" }), /requires `evidence`/);
+    assert.throws(() => updateStep(state, { step: 2, subStep: 2, status: "blocked" }), /requires a `note`/);
+    assert.throws(() => updateStep(state, { step: 2, subStep: 3, status: "pending" }), /Sub-step 2\.3 does not exist/);
+    assert.throws(() => updateStep(state, { step: 1, subStep: 0, status: "pending" }), /Sub-step 1\.0 does not exist/);
+    state = updateStep(state, { step: 2, subStep: 2, status: "blocked", note: "Waiting for package" });
+    assert.equal(state.blocker, null);
+    assert.equal(state.steps[1].subSteps[1].note, "Waiting for package");
+    state = setBlocker(state, { step: 2, reason: "Parent blocker" });
+    state = updateStep(state, { step: 2, subStep: 1, status: "done", evidence: "Build passed" });
+    state = updateStep(state, { step: 2, subStep: 2, status: "skipped" });
+    const snapshot = summarize(state);
+    assert.deepEqual(snapshot.steps[1].subStepProgress, { done: 1, total: 1 });
+    assert.equal(snapshot.steps[1].status, "blocked");
+    assert.equal(snapshot.blocker.reason, "Parent blocker");
+    assert.deepEqual(snapshot.progress, { done: 0, total: 2 });
+});
+
+test("revisions preserve matching sub-steps only within their parent and archive the old checklist", async () => {
+    const mission = "Ship feature";
+    let state = setPlan(plan(), { mission, steps: [{ title: "Build", subSteps: ["Compile", "Package"] }, "Test"] });
+    state = updateStep(state, { step: 1, subStep: 1, status: "done", evidence: "Build passed" });
+    state = updateStep(state, { step: 1, status: "active" });
+    state = setPlan(state, { mission, steps: [
+        { title: "Test", subSteps: ["Compile"] }, { title: "BUILD", subSteps: ["Upload", "compile"] },
+    ] });
+    assert.deepEqual(state.steps.map((s) => s.subSteps.map(({ status }) => status)), [
+        ["pending"], ["pending", "done"],
+    ]);
+    assert.equal(summarize(state).activeStep.number, 2);
+    assert.equal(state.steps[1].subSteps[1].evidence, "Build passed");
+    state = setPlan(state, { mission, steps: ["Build", { title: "Test", subSteps: [] }] });
+    assert.equal(state.steps[0].subSteps.length, 2);
+    assert.equal(state.steps[1].subSteps, undefined);
+    assert.throws(() => setPlan(state, { mission, steps: [
+        { title: "Build", subSteps: [{ title: "Compile", subSteps: ["Deeper"] }] },
+    ] }), /deeper nesting is not supported/);
+
+    const next = setPlan(state, { mission: "New goal", steps: [{ title: "Build", subSteps: ["Compile"] }], newMission: true });
+    const dir = await mkdtemp(join(tmpdir(), "sf-sub-steps-"));
+    try {
+        const file = missionFilePath(dir);
+        await saveState(file, next);
+        const flow = summarizeSession(await loadState(file), []);
+        assert.equal(flow.currentMission.steps[0].subSteps[0].status, "pending");
+        assert.equal(flow.pastMissions[0].steps[0].subSteps[1].evidence, "Build passed");
+        assert.deepEqual(flow.pastMissions[0].steps[0].subStepProgress, { done: 1, total: 2 });
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test("distinct missions archive the prior checklist without sharing step state", async () => {
     let first = updateStep(plan(), { step: 1, status: "done", evidence: "Approved design" });
     first = setBlocker(first, { step: 2, reason: "Waiting for access" });
@@ -421,9 +480,10 @@ test("templates list built-ins and save user templates by name", async () => {
         assert.ok((await listTemplates(file)).some((t) => t.id === "bug-fix" && t.builtIn));
         const saved = await saveUserTemplate({ name: "My Flow", steps: ["A", " ", "B"] }, file);
         assert.deepEqual(saved.steps, ["A", "B"]);
-        await saveUserTemplate({ name: "My Flow", steps: ["C"] }, file);
+        await saveUserTemplate({ name: "My Flow", steps: [{ title: "C", subSteps: [" D "] }] }, file);
         const mine = (await listTemplates(file)).filter((t) => !t.builtIn);
-        assert.deepEqual(mine.map((t) => t.steps), [["C"]]);
+        assert.deepEqual(mine.map((t) => t.steps), [[{ title: "C", subSteps: ["D"] }]]);
+        assert.equal(setPlan(null, { mission: "From template", steps: mine[0].steps }).steps[0].subSteps[0].status, "pending");
         assert.equal(await deleteUserTemplate(saved.id, file), true);
     } finally {
         await rm(dir, { recursive: true, force: true });

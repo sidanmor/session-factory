@@ -252,15 +252,31 @@ export class MissionFlowError extends Error {}
 /** Raised when trying to change a mission flow written by a newer schema. */
 export class ReadOnlyStateError extends MissionFlowError {}
 
+export function planStep(input) {
+    if (typeof input === "string") return { title: oneLine(input, 200) };
+    if (!input || typeof input.title !== "string" || !oneLine(input.title, 200)) {
+        throw new MissionFlowError("Each step must be a title string or an object with a non-empty title.");
+    }
+    const { subSteps } = input;
+    if (subSteps !== undefined && (!Array.isArray(subSteps) ||
+        !subSteps.every((s) => typeof s === "string" && oneLine(s, 200)))) {
+        throw new MissionFlowError("subSteps must be an array of non-empty title strings; deeper nesting is not supported.");
+    }
+    return {
+        title: oneLine(input.title, 200),
+        ...(subSteps === undefined ? {} : { subSteps: subSteps.map((s) => oneLine(s, 200)) }),
+    };
+}
+
 /**
  * Create or replace the plan. When revising an existing plan, steps whose
  * title matches an existing step (case-insensitive) keep their status,
  * evidence and note, so replanning never silently un-completes work.
  */
 export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString()) {
-    const titles = (steps ?? []).map((s) => oneLine(s, 200)).filter(Boolean);
+    const planned = (steps ?? []).map(planStep).filter((s) => s.title);
     if (!oneLine(mission, 500)) throw new MissionFlowError("mission must be a non-empty string.");
-    if (titles.length === 0) throw new MissionFlowError("steps must contain at least one non-empty step.");
+    if (planned.length === 0) throw new MissionFlowError("steps must contain at least one non-empty step.");
 
     const archive = newMission && prev?.steps.length > 0;
     const state = prev && !archive ? clone(prev) : emptyState(now);
@@ -277,9 +293,20 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     const isRevision = state.steps.length > 0;
     const blockedTitle = state.blocker?.step ? state.steps[state.blocker.step - 1]?.title.toLowerCase() : null;
     state.mission = oneLine(mission, 500);
-    state.steps = titles.map((title) => {
+    state.steps = planned.map(({ title, subSteps }) => {
         const old = previous.get(title.toLowerCase());
-        return old ? { ...old, title } : { title, status: "pending", updatedAt: now };
+        const next = old ? { ...old, title } : { title, status: "pending", updatedAt: now };
+        if (subSteps?.length) {
+            const previousSubSteps = [...(old?.subSteps ?? [])];
+            next.subSteps = subSteps.map((subTitle) => {
+                const index = previousSubSteps.findIndex((s) => s.title.toLowerCase() === subTitle.toLowerCase());
+                const match = index < 0 ? null : previousSubSteps.splice(index, 1)[0];
+                return match ? { ...match, title: subTitle } : { title: subTitle, status: "pending", updatedAt: now };
+            });
+        } else if (subSteps) {
+            delete next.subSteps;
+        }
+        return next;
     });
     if (blockedTitle) {
         // A step-level blocker follows its step; it is dropped if the step was removed.
@@ -1055,14 +1082,20 @@ export function stopConfiguredRun(prev, now = new Date().toISOString()) {
  * Change one step's status. Completion requires concrete evidence: callers
  * must never mark a step done purely because a reply claims it is done.
  */
-export function updateStep(prev, { step, status, evidence, note }, now = new Date().toISOString()) {
+export function updateStep(prev, { step, subStep, status, evidence, note }, now = new Date().toISOString()) {
     if (!prev || prev.steps.length === 0) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
     if (!STEP_STATUSES.includes(status)) {
         throw new MissionFlowError(`status must be one of ${STEP_STATUSES.join(", ")}.`);
     }
     const state = clone(prev);
     const i = stepIndex(state, step);
-    const target = state.steps[i];
+    const parent = state.steps[i];
+    const isSubStep = subStep !== undefined;
+    const target = !isSubStep ? parent
+        : Number.isInteger(subStep) && subStep > 0 ? parent.subSteps?.[subStep - 1] : undefined;
+    if (!target) {
+        throw new MissionFlowError(`Sub-step ${step}.${subStep} does not exist; step ${step} has ${parent.subSteps?.length ?? 0} sub-steps.`);
+    }
     const cleanEvidence = oneLine(evidence, 300);
     const cleanNote = oneLine(note, 300);
 
@@ -1075,7 +1108,7 @@ export function updateStep(prev, { step, status, evidence, note }, now = new Dat
         throw new MissionFlowError("Marking a step blocked requires a `note` explaining the blocker.");
     }
 
-    if (status === "active") {
+    if (status === "active" && !isSubStep) {
         for (const s of state.steps) {
             if (s !== target && s.status === "active") {
                 s.status = "pending";
@@ -1087,22 +1120,29 @@ export function updateStep(prev, { step, status, evidence, note }, now = new Dat
 
     target.status = status;
     target.updatedAt = now;
-    target.idleTurns = 0;
-    if (status !== "active" && status !== "done") delete target.signals;
-    if (status === "active") startTiming(state, target, now);
+    if (isSubStep) {
+        if (status === "active") target.startedAt ??= now;
+        parent.idleTurns = 0;
+    } else {
+        target.idleTurns = 0;
+        if (status !== "active" && status !== "done") delete target.signals;
+        if (status === "active") startTiming(state, target, now);
+    }
     if (status === "done" || status === "skipped") target.finishedAt = now;
     else delete target.finishedAt;
     if (cleanEvidence) target.evidence = cleanEvidence;
     if (cleanNote) target.note = cleanNote;
     if (status !== "done") delete target.evidence;
 
-    if (status === "blocked") {
-        state.blocker = { step: i + 1, reason: cleanNote, since: now };
-    } else if (state.blocker?.step === i + 1) {
-        state.blocker = null;
+    if (!isSubStep) {
+        if (status === "blocked") {
+            state.blocker = { step: i + 1, reason: cleanNote, since: now };
+        } else if (state.blocker?.step === i + 1) {
+            state.blocker = null;
+        }
     }
 
-    touchPlan(state, `Step ${i + 1} → ${status}: ${target.title}`, now);
+    touchPlan(state, `${isSubStep ? `Sub-step ${i + 1}.${subStep}` : `Step ${i + 1}`} → ${status}: ${target.title}`, now);
     return state;
 }
 
@@ -1381,7 +1421,11 @@ export function progress(state) {
 function missionSnapshot(state) {
     return {
         mission: state.mission,
-        steps: state.steps.map((s, i) => ({ number: i + 1, ...s })),
+        steps: state.steps.map((s, i) => ({
+            number: i + 1,
+            ...s,
+            ...(s.subSteps?.length ? { subStepProgress: progress({ steps: s.subSteps }) } : {}),
+        })),
         blocker: state.blocker,
         progress: progress(state),
         draft: !!state.draft,

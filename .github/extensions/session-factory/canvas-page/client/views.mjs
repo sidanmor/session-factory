@@ -61,7 +61,20 @@ function looksDoneChip(st) {
 function stepDetail(st) {
   return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
     (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '') + stepMeta(st) +
-    (st.children || []).map(childLine).join('');
+    subStepList(st) + (st.children || []).map(childLine).join('');
+}
+function subStepSummary(st) {
+  const p = st.subStepProgress;
+  return p ? p.done + '/' + p.total + ' sub-steps done' : '';
+}
+function subStepList(st) {
+  if (!st.subSteps?.length) return '';
+  return '<div class="sub-steps"><div class="muted">' + subStepSummary(st) + '</div><ol aria-label="Sub-steps">' +
+    st.subSteps.map((sub, i) =>
+      '<li><span class="muted">' + st.number + '.' + (i + 1) + '</span><div>' + esc(sub.title) +
+      (sub.evidence ? '<div class="detail">Evidence: ' + esc(sub.evidence) + '</div>' : '') +
+      (sub.note ? '<div class="detail">Note: ' + esc(sub.note) + '</div>' : '') +
+      '</div>' + childBadge(sub.status) + '</li>').join('') + '</ol></div>';
 }
 
 // ---- Nested sessions ----
@@ -160,12 +173,20 @@ function configuredGraph(stages, currentStageId = null, retryHistory = []) {
   return '<div class="configured-flow" aria-label="Configured session flow graph">' + parts.join('') +
     (routes ? '<div class="retry-paths"><h3 style="margin:0 0 4px">Failure and retry routes</h3>' + routes + '</div>' : '') + '</div>';
 }
-// rows: [{ number, title, status, start, end, mission? }]
+function stepTimelineRows(st, mission) {
+  return [
+    { ...st, mission, start: st.startedAt, end: st.finishedAt },
+    ...(st.subSteps || []).map((sub, i) => ({
+      ...sub, number: st.number + '.' + (i + 1), start: sub.startedAt, end: sub.finishedAt,
+      mission, subStep: true, clickable: false,
+    })),
+  ];
+}
 function timelineView(rows, emptyText) {
   const started = rows.filter((r) => r.start);
-  if (!started.length) return '<p class="muted">' + esc(emptyText) + '</p>';
+  if (!started.length && !rows.some((r) => r.subStep)) return '<p class="muted">' + esc(emptyText) + '</p>';
   const now = Date.now();
-  const t0 = Math.min(...started.map((r) => +new Date(r.start)));
+  const t0 = started.length ? Math.min(...started.map((r) => +new Date(r.start))) : now;
   const t1 = Math.max(now, ...started.map((r) => +new Date(r.end || now)));
   const span = Math.max(1, t1 - t0);
   const body = rows.map((r) => {
@@ -176,13 +197,19 @@ function timelineView(rows, emptyText) {
       bar = '<div class="tl-track"><div class="tl-bar ' + esc(r.status) + '" style="left:' + left.toFixed(2) + '%;width:' + Math.max(0.8, width).toFixed(2) +
         '%" title="' + esc(stamp(r.start)) + ' → ' + esc(r.end ? stamp(r.end) : 'now') + ' (' + esc(duration(r.start, r.end)) + ')"></div></div>';
     }
-    const attrs = r.clickable === false ? ' class="tl-row' + (r.child ? ' tl-child' : '') + '"' : clickAttrs(r, r.mission).replace('class="clickable"', 'class="clickable tl-row"');
+    const classes = 'tl-row' + (r.child || r.subStep ? ' tl-child' : '') +
+      (typeof r.mission === 'number' ? ' tl-mission-step' : '');
+    const attrs = r.clickable === false ? ' class="' + classes + '"' : clickAttrs(r, r.mission).replace('class="clickable"', 'class="clickable ' + classes + '"');
+    const label = subStepSummary(r);
     const gitHub = stepGitHubStatuses(r);
     return '<div' + attrs + '><div class="tl-label">' + (r.child ? '' : '<span class="muted">' + r.number + '.</span> ') + esc(r.title) +
       (r.child && r.id ? ' <button type="button" class="btn open-btn" data-open-session="' + esc(r.id) + '" aria-label="Open nested session ' + esc(r.title.replace(/^↳ /, '')) + '">Open ↗</button>' : '') +
+      (r.subStep ? ' ' + childBadge(r.status) : '') +
       (r.start ? ' <span class="muted">' + esc(duration(r.start, r.end)) + '</span>' : '') +
+      (label ? '<div class="muted">' + label + '</div>' : '') +
       (gitHub ? '<div class="tl-github">' + gitHub + '</div>' : '') + '</div>' + bar + '</div>';
   }).join('');
-  return '<div class="tl" aria-label="Timeline">' + body + '</div><div class="tl-axis"><span>' + esc(stamp(new Date(t0).toISOString())) + '</span><span>now</span></div>';
+  return '<div class="tl" aria-label="Timeline">' + body + '</div>' +
+    (started.length ? '<div class="tl-axis"><span>' + esc(stamp(new Date(t0).toISOString())) + '</span><span>now</span></div>' : '');
 }
 `;

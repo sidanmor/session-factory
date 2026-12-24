@@ -4,6 +4,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
+import { planStep } from "./store.mjs";
 
 export const BUILT_IN_TEMPLATES = Object.freeze([
     {
@@ -53,10 +54,10 @@ export async function findTemplate(id, file = templatesFilePath()) {
     return (await listTemplates(file)).find((t) => t.id === id) ?? null;
 }
 
-/** Save (or replace by name) a user template from a list of step titles. */
+/** Save (or replace by name) a user template without progress or evidence. */
 export async function saveUserTemplate({ name, steps }, file = templatesFilePath()) {
     const cleanName = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
-    const cleanSteps = (steps ?? []).map((s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean);
+    const cleanSteps = (steps ?? []).map(planStep).filter((s) => s.title).map((s) => s.subSteps?.length ? s : s.title);
     if (!cleanName) throw new Error("A template needs a name.");
     if (cleanSteps.length === 0) throw new Error("A template needs at least one step.");
     const id = `user-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "template"}`;

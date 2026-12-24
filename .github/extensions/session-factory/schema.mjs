@@ -135,7 +135,25 @@ export function migrateState(raw, { migrations = MIGRATIONS, target = SCHEMA_VER
     return { state, from, applied };
 }
 
-function cleanSteps(steps, repairs, label) {
+function cleanSubSteps(step, repairs, label, snapshot = false) {
+    if (step.subSteps !== undefined) {
+        if (Array.isArray(step.subSteps)) {
+            step.subSteps = cleanSteps(step.subSteps, repairs, `${label}.subSteps`, true);
+        } else {
+            repairs.push(`${label}.subSteps was not an array; dropped.`);
+            delete step.subSteps;
+        }
+    }
+    if (snapshot && (step.subSteps?.length || step.subStepProgress !== undefined)) {
+        const progress = step.subSteps?.length ? snapshotProgress(step.subSteps) : null;
+        if (progress && progress.done === step.subStepProgress?.done && progress.total === step.subStepProgress?.total) return;
+        if (progress) step.subStepProgress = progress;
+        else delete step.subStepProgress;
+        repairs.push(`${label}.subStepProgress recomputed.`);
+    }
+}
+
+function cleanSteps(steps, repairs, label, isSubStep = false) {
     if (!Array.isArray(steps)) {
         throw new SchemaError(`${label} is not an array.`);
     }
@@ -159,6 +177,13 @@ function cleanSteps(steps, repairs, label) {
             }
             if (valid.length) step.signals = valid;
             else delete step.signals;
+        }
+        if (!isSubStep) {
+            cleanSubSteps(step, repairs, `${label}[${i}]`);
+        } else if (step.subSteps !== undefined || step.subStepProgress !== undefined) {
+            repairs.push(`${label}[${i}] nested sub-steps dropped.`);
+            delete step.subSteps;
+            delete step.subStepProgress;
         }
         kept.push(step);
     }
@@ -324,7 +349,12 @@ export function validateState(input, now = new Date().toISOString()) {
                 ? m.progress
                 : snapshotProgress(m.steps);
             if (progress !== m.progress) repairs.push(`pastMissions[${i}] progress recomputed.`);
-            kept.push({ ...m, progress });
+            const steps = m.steps.map((step, j) => {
+                if (!isObject(step)) return step;
+                cleanSubSteps(step, repairs, `pastMissions[${i}].steps[${j}]`, true);
+                return step;
+            });
+            kept.push({ ...m, steps, progress });
         }
         state.pastMissions = kept;
     }
