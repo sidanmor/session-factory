@@ -16,6 +16,8 @@ export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"]
 export const TURN_OUTCOMES = ["completed", "interrupted", "error"];
 export const TURN_STATES = ["idle", "running"];
 export const MAX_ACTIVITY = 40;
+export const MAX_FINISHED_RUNS = 50;
+export const FINISHED_RUN_STATUSES = ["completed", "stopped"];
 
 /** Thrown when a file cannot be repaired and must be quarantined. */
 export class SchemaError extends Error {}
@@ -163,6 +165,78 @@ function cleanSteps(steps, repairs, label) {
     return kept;
 }
 
+function hasRunId(value) {
+    return isObject(value) && typeof value.id === "string" && !!value.id;
+}
+
+function isPinnedStage(stage) {
+    return hasRunId(stage) && [stage.title, stage.instructions, stage.completionCriterion]
+        .every((value) => typeof value === "string" && value.trim())
+        && (stage.requires === undefined || (Array.isArray(stage.requires) && stage.requires.every((id) => typeof id === "string")))
+        && (stage.manualApproval === undefined || typeof stage.manualApproval === "boolean")
+        && (stage.retryTargetId == null || typeof stage.retryTargetId === "string")
+        && (stage.userInput == null || typeof stage.userInput === "string");
+}
+
+function hasValidPinnedStages(stages) {
+    if (!Array.isArray(stages) || !stages.every(isPinnedStage)) return false;
+    const seen = new Set();
+    for (const stage of stages) {
+        if (seen.has(stage.id) || stage.requires?.some((id) => !seen.has(id))
+            || (stage.retryTargetId && !seen.has(stage.retryTargetId))) return false;
+        seen.add(stage.id);
+    }
+    return true;
+}
+
+function cleanRunStages(stages, repairs, label) {
+    const kept = stages.filter(hasRunId);
+    if (kept.length !== stages.length) repairs.push(`${label} contained malformed stages; dropped those stages.`);
+    return kept.map((stage) => {
+        const attempts = Array.isArray(stage.attemptHistory) ? stage.attemptHistory.filter((attempt) =>
+            isObject(attempt) && typeof attempt.outcome === "string"
+            && (attempt.startedAt === undefined || Number.isFinite(Date.parse(attempt.startedAt)))
+            && (attempt.completedAt === undefined || Number.isFinite(Date.parse(attempt.completedAt)))
+            && (attempt.revision === undefined || (Number.isInteger(attempt.revision) && attempt.revision > 0))) : [];
+        if (stage.attemptHistory !== undefined && (!Array.isArray(stage.attemptHistory) || attempts.length !== stage.attemptHistory.length)) {
+            repairs.push(`${label}.${stage.id}.attemptHistory contained malformed data; dropped invalid entries.`);
+        }
+        return { ...stage, attemptHistory: attempts };
+    });
+}
+
+function cleanRun(run, repairs, label) {
+    if (!isObject(run) || !Array.isArray(run.stages)) {
+        repairs.push(`${label} was malformed; dropped.`);
+        return null;
+    }
+    for (const key of ["retryHistory", "history"]) {
+        if (!Array.isArray(run[key])) {
+            repairs.push(`${label}.${key} was not an array; reset to [].`);
+            run[key] = [];
+        }
+    }
+    run.stages = cleanRunStages(run.stages, repairs, `${label}.stages`);
+    if (run.removedStages !== undefined) {
+        if (Array.isArray(run.removedStages)) {
+            run.removedStages = cleanRunStages(run.removedStages, repairs, `${label}.removedStages`);
+        } else {
+            repairs.push(`${label}.removedStages was not an array; dropped.`);
+            delete run.removedStages;
+        }
+    }
+    if (run.pinnedStages !== undefined && !hasValidPinnedStages(run.pinnedStages)) {
+        // Never replay a partial snapshot or silently substitute another definition.
+        repairs.push(`${label}.pinnedStages was malformed; replay disabled.`);
+        run.pinnedStages = [];
+    }
+    if (run.replayedFromRunId !== undefined && !(typeof run.replayedFromRunId === "string" && run.replayedFromRunId)) {
+        repairs.push(`${label}.replayedFromRunId was malformed; dropped.`);
+        delete run.replayedFromRunId;
+    }
+    return run;
+}
+
 /**
  * Validate a state already at the current version. Repairs fixable problems
  * and returns { state, repairs }. Throws SchemaError when the file is beyond
@@ -273,21 +347,30 @@ export function validateState(input, now = new Date().toISOString()) {
     }
 
     if (state.run !== undefined && state.run !== null) {
-        if (!isObject(state.run) || !Array.isArray(state.run.stages)) {
-            repairs.push("configured run was malformed; dropped.");
-            delete state.run;
+        const run = cleanRun(state.run, repairs, "configured run");
+        if (run) state.run = run;
+        else delete state.run;
+    }
+    if (state.runHistory !== undefined) {
+        if (!Array.isArray(state.runHistory)) {
+            repairs.push("runHistory was not an array; dropped.");
+            delete state.runHistory;
         } else {
-            const run = { ...state.run };
-            for (const key of ["retryHistory", "history"]) {
-                if (!Array.isArray(run[key])) {
-                    repairs.push(`run.${key} was not an array; reset to [].`);
-                    run[key] = [];
+            const ids = new Set();
+            const kept = [];
+            for (const [index, entry] of state.runHistory.entries()) {
+                const label = `runHistory[${index}]`;
+                if (!hasRunId(entry) || !FINISHED_RUN_STATUSES.includes(entry.status) || ids.has(entry.id)) {
+                    repairs.push(`${label} was not a unique finished run; dropped.`);
+                    continue;
                 }
+                const run = cleanRun(entry, repairs, label);
+                if (!run) continue;
+                ids.add(run.id);
+                kept.push(run);
             }
-            const stages = run.stages.filter((s) => isObject(s) && typeof s.id === "string");
-            if (stages.length !== run.stages.length) repairs.push("malformed configured-run stages dropped.");
-            run.stages = stages.map((s) => (Array.isArray(s.attemptHistory) ? s : { ...s, attemptHistory: [] }));
-            state.run = run;
+            if (kept.length > MAX_FINISHED_RUNS) repairs.push("runHistory exceeded the retention limit; oldest entries dropped.");
+            state.runHistory = kept.slice(0, MAX_FINISHED_RUNS);
         }
     }
 

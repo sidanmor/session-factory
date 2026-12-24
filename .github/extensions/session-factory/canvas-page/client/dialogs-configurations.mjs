@@ -331,8 +331,9 @@ async function openRunEditor() {
       '<p class="muted">Edit instructions, criteria, and unfinished stages. Completed stages and their evidence are immutable. Changes apply before the next stage attempt.</p>' +
       '<label class="setting">Ordered stages JSON<textarea class="txt json" id="run-stages" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="run-edit-save">Apply flow revision</button><span class="msg" id="run-edit-msg" aria-live="polite"></span></div></div>');
-    document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion }) => ({
-      id, title, instructions, completionCriterion,
+    document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion,
+      summary, requires, retryTargetId, manualApproval, userInput }) => ({
+      id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput,
     })), null, 2);
     document.getElementById('run-edit-save').addEventListener('click', async () => {
       const message = document.getElementById('run-edit-msg');
@@ -346,6 +347,102 @@ async function openRunEditor() {
     });
   } catch (err) {
     openModal('Edit active flow', '<p class="msg err">' + esc(err.message) + '</p>');
+  }
+}
+function runHistoryLabel(run) {
+  return run.configurationName + ' · ' + run.status + ' · ' + stamp(run.createdAt) + ' · ' + run.id.slice(0, 8);
+}
+function historyDuration(ms) {
+  const seconds = Math.floor(ms / 1000);
+  return seconds >= 60 ? Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's' : (ms / 1000).toFixed(1) + 's';
+}
+function historyStage(stage) {
+  if (!stage) return '<span class="muted">Not in this run</span>';
+  const lastAttempt = stage.attempts.at(-1);
+  const outcome = stage.status === 'pending' && !lastAttempt ? 'not reached' : stage.status;
+  const total = stage.durationMs == null ? 'duration unavailable'
+    : historyDuration(stage.durationMs) + (stage.partialDuration ? ' (partial)' : '');
+  return '<strong>' + esc(stage.title) + '</strong><div class="detail">' + esc(outcome) +
+    (lastAttempt ? ' · last attempt: ' + esc(lastAttempt.outcome) : '') + ' · ' + esc(total) +
+    ' · ' + stage.retries + ' ' + (stage.retries === 1 ? 'retry' : 'retries') + '</div>' +
+    (stage.attempts.length ? '<details><summary>Attempts and evidence</summary><ol>' + stage.attempts.map((attempt) =>
+      '<li><div>' + esc(attempt.outcome) + (attempt.revision ? ' · flow revision ' + esc(attempt.revision) : '') +
+      (attempt.startedAt ? ' · ' + esc(historyDuration(Math.max(0, Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)))) : '') +
+      (attempt.evidence ? '<div class="detail">' + esc(attempt.evidence) + '</div>' : '') + '</div></li>').join('') +
+    '</ol></details>' : stage.evidence ? '<div class="detail">' + esc(stage.evidence) + '</div>' : '');
+}
+function historyRunInfo(run, replayDisabled) {
+  return '<p><strong>' + esc(run.mission) + '</strong><br>' + esc(runHistoryLabel(run)) +
+    '<br>Configuration revision ' + esc(run.configurationRevision ?? 'unknown') + ' · flow revision ' + esc(run.revision) +
+    ' · finished ' + esc(stamp(run.finishedAt)) + '</p>' +
+    (run.resolution ? '<p>Rollback recorded: ' + esc(run.resolution.evidence) + '</p>' : '') +
+    (run.revisions?.length ? '<details><summary>Flow revisions</summary><ul>' + run.revisions.map((entry) =>
+      '<li>Revision ' + esc(entry.revision) + ' replaced by revision ' + esc(entry.revision + 1) +
+      ' · ' + esc(entry.source) + ' · ' + esc(stamp(entry.changedAt)) + '</li>').join('') + '</ul></details>' : '') +
+    (run.canReplay ? '<button class="btn" data-replay-run="' + esc(run.id) + '"' + (replayDisabled ? ' disabled' : '') + '>Start again</button>'
+      : '<p class="muted">The original configuration snapshot is unavailable for this older edited run.</p>');
+}
+async function openRunHistory() {
+  openModal('Run history', '<p class="muted">Loading run history…</p>');
+  modalBody.onclick = null;
+  const loading = modalBody.firstElementChild;
+  try {
+    const { runs, active, readOnly } = await api('./run?history=1');
+    const replayDisabled = active || readOnly;
+    if (modal.hidden || modalBody.firstElementChild !== loading) return;
+    if (!runs.length) {
+      loading.textContent = 'No finished configured runs in this session.';
+      return;
+    }
+    const options = runs.map((run) => '<option value="' + esc(run.id) + '">' + esc(runHistoryLabel(run)) + '</option>').join('');
+    modalBody.innerHTML =
+      '<div class="controls"><label class="setting">Run<select id="history-first">' + options + '</select></label>' +
+      '<label class="setting">Compare with<select id="history-second"><option value="">No comparison</option>' + options + '</select></label></div>' +
+      '<p class="muted">Durations add up recorded attempts, including time waiting for approval. Start again uses the original pinned configuration, not live flow edits or prior results.' +
+      (readOnly ? ' Update Session Factory to replay runs from this read-only session.' :
+        active ? ' Finish or stop the active run before starting again.' : '') + '</p>' +
+      '<div id="history-results"></div><p id="history-error" class="msg err" aria-live="polite"></p>';
+    const first = document.getElementById('history-first');
+    const second = document.getElementById('history-second');
+    const result = document.getElementById('history-results');
+    const error = document.getElementById('history-error');
+    const render = () => {
+      for (const option of second.options) option.disabled = option.value === first.value;
+      if (second.value === first.value) second.value = '';
+      const a = runs.find((run) => run.id === first.value);
+      const b = runs.find((run) => run.id === second.value);
+      const left = new Map(a.stages.map((stage) => [stage.id, stage]));
+      const right = new Map(b?.stages.map((stage) => [stage.id, stage]));
+      const ids = new Set([...left.keys(), ...right.keys()]);
+      result.innerHTML = b
+        ? '<table class="run-comparison" aria-label="Configured run comparison"><thead><tr><th scope="col">Stage</th>' +
+          [a, b].map((run) => '<th scope="col">' + historyRunInfo(run, replayDisabled) + '</th>').join('') +
+          '</tr></thead><tbody>' + [...ids].map((id) => '<tr><th scope="row">' + esc(id) +
+            '</th><td>' + historyStage(left.get(id)) + '</td><td>' + historyStage(right.get(id)) + '</td></tr>').join('') + '</tbody></table>'
+        : historyRunInfo(a, replayDisabled) + '<ol>' + a.stages.map((stage) => '<li><div>' + historyStage(stage) + '</div></li>').join('') + '</ol>';
+      error.textContent = '';
+    };
+    first.addEventListener('change', render);
+    second.addEventListener('change', render);
+    result.addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-replay-run]');
+      if (!button || button.disabled) return;
+      button.disabled = true;
+      try {
+        const next = await api('./run', { method: 'POST', body: JSON.stringify({ action: 'replay', runId: button.dataset.replayRun }) });
+        lastState = { ...next, settings: lastState?.settings }; last = ''; paint();
+        if (document.contains(result)) closeModal();
+      } catch (err) {
+        error.textContent = err.message;
+        button.disabled = false;
+      }
+    });
+    render();
+  } catch (err) {
+    if (!modal.hidden && modalBody.firstElementChild === loading) {
+      loading.className = 'msg err';
+      loading.textContent = err.message;
+    }
   }
 }
 async function runAction(action) {

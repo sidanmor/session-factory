@@ -42,7 +42,7 @@ async function flush() {
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function bootCanvas({ state, sessionFlow = null, dashboard = null, token = "test-token" } = {}) {
+async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHistory = null, token = "test-token" } = {}) {
     const html = renderPage(token);
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1, "the page has exactly one inline script");
@@ -84,6 +84,8 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, token =
         if (path === "./state") return respond(state);
         if (path === "./session-flow") return respond(sessionFlow);
         if (path.startsWith("./dashboard")) return respond(dashboard);
+        if (path === "./run?history=1") return respond(runHistory);
+        if (path === "./run" && opts.method === "POST") return respond(state);
         return respond({});
     };
     const context = vm.createContext({
@@ -110,6 +112,33 @@ const plan = () => {
     s = updateStep(s, { step: 1, status: "done", evidence: "Approved" });
     return updateStep(s, { step: 2, status: "active" });
 };
+
+test("Session Factory opens history, compares runs and replays the selected source", async () => {
+    const stage = { id: "build", title: "Build", status: "done", durationMs: 12000, retries: 1,
+        attempts: [{ outcome: "completed", evidence: "<passed>" }] };
+    const first = { id: "first", configurationName: "Feature", status: "completed", canReplay: true, stages: [stage] };
+    const second = { ...first, id: "second", status: "stopped", stages: [{ ...stage, id: "test" }] };
+    const page = await bootCanvas({ state: stateOf(plan(), { defaultScope: "factory" }),
+        runHistory: { runs: [first, second], active: false } });
+    const root = page.el("root");
+    assert.match(root.innerHTML, /data-open-run-history/);
+    page.el("history-first").value = first.id;
+    const comparison = page.el("history-second");
+    comparison.options = ["", first.id, second.id].map((value) => ({ value }));
+    root.fire("click", { target: fakeTarget(root, "[data-open-run-history]") });
+    await flush();
+    const result = page.el("history-results");
+    assert.match(result.innerHTML, /12\.0s · 1 retry/);
+    assert.match(result.innerHTML, /&lt;passed&gt;/);
+    comparison.value = second.id;
+    comparison.fire("change");
+    assert.match(result.innerHTML, /Configured run comparison/);
+    assert.match(result.innerHTML, /Not in this run/);
+    result.fire("click", { target: fakeTarget(result, "[data-replay-run]", { replayRun: second.id }) });
+    await flush();
+    assert.deepEqual(page.requests.find((r) => r.path === "./run" && r.method === "POST")?.body,
+        { action: "replay", runId: second.id });
+});
 
 test("the client script boots, polls ./state with the token and renders the current mission escaped", async () => {
     const page = await bootCanvas({ state: stateOf(plan()) });

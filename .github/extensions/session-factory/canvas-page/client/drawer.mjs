@@ -102,6 +102,7 @@ function handleActivate(target) {
   const askBtn = target.closest('[data-ask]');
   if (askBtn) { ask(askBtn.dataset.ask, askBtn.dataset.askStep, askBtn); return true; }
   if (target.closest('[data-open-configurations]')) { openConfigurations(); return true; }
+  if (target.closest('[data-open-run-history]')) { openRunHistory(); return true; }
   const startDefault = target.closest('[data-start-default]');
   if (startDefault) { startDefaultConfiguration(startDefault); return true; }
   const gotoScope = target.closest('[data-goto-scope]');

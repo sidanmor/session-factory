@@ -243,6 +243,15 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Recovery.** If the extension restarts while a stage may have been sent, the run pauses rather
   than replaying uncertain work. The user can inspect the session and explicitly resume/retry.
   A normal manual mission flow remains unchanged and is not automatically executed.
+- **Run history and replay.** In the **Session Factory** view, open **Run history** to inspect
+  the latest 50 completed or stopped runs in this session, including rollbacks, flow revisions,
+  and stage attempts with their evidence. Use **Compare with** to line up two runs by stable
+  stage ID and compare outcomes, retries, and summed attempt durations (including approval waits).
+  Where older records lack timestamps, durations are marked partial or unavailable.
+  **Start again** starts a fresh run from the original pinned configuration revision, even if
+  the saved configuration has since changed or been deleted. It does not reuse live flow edits,
+  outcomes, or approvals, and is unavailable while a run is active. Older edited runs without an
+  original snapshot can be inspected but not replayed; previously replaced runs cannot be recovered.
 - **Export.** *Export* produces Markdown or a Mermaid flowchart for the current mission or the
   full session; copy it or save it to `files/session-factory/exports/` in the session workspace.
 - **Timeline.** A third view showing each step (or, in Full Session, each mission) as a bar from
