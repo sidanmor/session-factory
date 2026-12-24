@@ -37,6 +37,8 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .badge.completed { color: var(--ok); } .badge.stopped { color: var(--muted); }
   .github-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   .detail { font-size: 12px; color: var(--muted); }
+  .sub-steps { margin: 6px 0 0 12px; padding-left: 8px; border-left: 1px solid var(--border); }
+  .sub-steps li { padding: 2px 0; gap: 6px; }
   .meta { font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
   .blocker, .notice, .stalled, .approval-box { border-radius: 8px; padding: 8px 12px; margin: 8px 0; border: 1px solid; }
   .blocker { border-color: color-mix(in srgb, var(--blocked) 45%, transparent); background: color-mix(in srgb, var(--blocked) 8%, transparent); }
@@ -166,6 +168,8 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .kid ol { margin: 6px 0 0; }
   .kid li { padding: 2px 4px; font-size: 12px; }
   .tl-row.tl-child .tl-label { padding-left: 14px; color: var(--muted); overflow: visible; }
+  .tl-row.tl-mission-step .tl-label { padding-left: 14px; }
+  .tl-row.tl-mission-step.tl-child .tl-label { padding-left: 28px; }
   .tl-row.tl-child .open-btn { margin-left: 4px; padding: 0 6px; font-size: 11px; }
 
   /* Drawer and dialogs */

@@ -154,7 +154,7 @@ function render(s) {
     ? '<div class="blocker"><strong>Read-only:</strong> this mission flow was saved by a newer Session Factory (schema v' + esc(s.schemaVersion) + '). Update the extension to change it.</div>'
     : '';
   const body = view === 'graph' ? graphView(s)
-    : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [{ ...st, start: st.startedAt, end: st.finishedAt }, ...(st.children || []).map(childRow)]), 'No step has started yet.')
+    : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [...stepTimelineRows(st), ...(st.children || []).map(childRow)]), 'No step has started yet.')
     : listView(s);
   return pageHead('Current Mission', tag) + factory +
     '<div class="summary"><p class="mission">' + esc(s.mission) + '</p>' + progressSummary(s) + '</div>' +
@@ -199,7 +199,10 @@ function renderSession(s) {
     '</span>' + esc(r.text) + '</li>').join('');
   const body = !steps.length ? '<p class="muted">No saved missions yet.</p>'
     : view === 'graph' ? graphView(flow, detail, 'Latest mission')
-    : view === 'timeline' ? timelineView(steps.flatMap((row) => [row, ...missionChildren(row.mission).map(childRow)]), 'No mission has started yet.')
+    : view === 'timeline' ? timelineView(steps.flatMap((row) => [
+        row, ...row.mission.steps.filter((st) => st.subSteps?.length).flatMap((st) => stepTimelineRows(st, row.index)),
+        ...missionChildren(row.mission).map(childRow),
+      ]), 'No mission has started yet.')
     : listView(flow, detail);
   return pageHead('Full Session', automaticTag(s.settings.autoMissionFlow)) +
     '<p class="sub">Every mission saved in this session, oldest first, and the requests that led to them.</p>' +

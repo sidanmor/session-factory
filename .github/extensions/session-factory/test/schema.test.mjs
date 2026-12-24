@@ -248,6 +248,39 @@ test("fixable corruption is repaired with a backup copy of the original", async 
     });
 });
 
+test("schema repair preserves valid sub-steps in current and archived plans", async () => {
+    await withDir(async (_dir, file) => {
+        const steps = [{ title: "Build", subSteps: ["Compile", "Package"] }];
+        const done = updateStep(setPlan(null, { mission: "First", steps }), {
+            step: 1, subStep: 1, status: "done", evidence: "Build passed",
+        }, NOW);
+        const next = setPlan(done, { mission: "Second", steps, newMission: true }, NOW);
+        const state = updateStep(next, { step: 1, subStep: 1, status: "active" }, NOW);
+        await saveState(file, state);
+        const valid = await loadStateDetailed(file, { repair: true, now: NOW });
+        assert.equal(valid.status, "ok");
+        assert.deepEqual(valid.state.steps, state.steps);
+        assert.deepEqual(valid.state.pastMissions, state.pastMissions);
+
+        state.steps[0].subSteps[1].status = "unknown";
+        state.steps[0].subSteps[1].subSteps = [{ title: "Too deep", status: "pending" }];
+        state.steps[0].subSteps.push(null);
+        state.pastMissions[0].steps[0].subSteps.push({ title: "Upload", status: "done", evidence: "Archive uploaded" });
+        await write(file, state);
+
+        const report = await loadStateDetailed(file, { repair: true, now: NOW });
+        assert.equal(report.status, "repaired");
+        const archived = report.state.pastMissions[0].steps[0];
+        assert.deepEqual(archived.subSteps[0], done.steps[0].subSteps[0]);
+        assert.deepEqual(archived.subStepProgress, { done: 2, total: 3 });
+        assert.deepEqual(report.state.steps[0].subSteps.map(({ title, status }) => [title, status]), [
+            ["Compile", "active"], ["Package", "pending"],
+        ]);
+        assert.equal(report.state.steps[0].subSteps[1].subSteps, undefined);
+        assert.equal((await loadStateDetailed(file)).status, "ok");
+    });
+});
+
 test("files written by the current version load unchanged with no backups", async () => {
     await withDir(async (dir, file) => {
         const state = updateStep(setPlan(null, { mission: "Ship", steps: ["A", "B"] }), { step: 1, status: "active" });

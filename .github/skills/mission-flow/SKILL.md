@@ -15,14 +15,14 @@ Tools:
 | Tool | Use |
 | --- | --- |
 | `mission_flow_get` | Read mission, steps, active step, blocker and progress. |
-| `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`). Unchanged step titles keep their status on revisions. Set `newMission: true` for a distinct goal to archive the previous plan. |
-| `mission_flow_update_step` | Set a step to `pending`, `active`, `done` (needs `evidence`), `blocked` (needs `note`) or `skipped` (no longer needed; excluded from progress). |
+| `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`, each a title string or `{title, subSteps}` with an array of title strings). Set `newMission: true` for a distinct goal to archive the previous plan. |
+| `mission_flow_update_step` | Set a step or optional 1-based `subStep` within that step to `pending`, `active`, `done` (needs `evidence`), `blocked` (needs `note`) or `skipped` (excluded from progress). |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
 | `mission_flow_complete_configured_stage` | Complete the active configured stage using its exact stage/attempt IDs and concrete evidence. |
 | `mission_flow_fail_configured_stage` | Report a failed configured stage using its exact stage/attempt IDs and concrete evidence. |
 | `mission_flow_suggest_configured_run_edit` | Propose (but never apply) an edit to a configured run; the user approves or rejects it in the canvas. |
 
-The **Session Flow** canvas has per-canvas Current Mission/Full Session and List/Graph switches.
+The **Session Flow** canvas has per-canvas Current Mission/Full Session and List/Graph/Timeline switches.
 The **Default flow** and **Default view** settings control the initial selection for newly opened
 canvases; toolbar switches affect only the open canvas.
 Switch between **Current Mission** and **Full Session** to see either the current plan or
@@ -33,6 +33,15 @@ excerpt and the files, commits, links and commands from tool calls while it is a
 the right step `active` while you work. Ask Copilot actions send `[Session Flow] …` requests such
 as "Continue/Verify/Explain step N"; treat those as normal user requests and re-read the plan
 with `mission_flow_get` first.
+
+Use optional sub-steps for a short checklist within a parent, not to add another level or branch.
+For example, `{ "title": "Build", "subSteps": ["Compile", "Package"] }` can appear alongside
+plain step titles. Update item `2.1` with `step: 2, subStep: 1`. Sub-steps roll up separately
+(excluding skipped items) and never set the parent status, active parent step, or mission blocker.
+Mark the parent done explicitly after verifying its outcome. On revision, matching titles retain
+status and evidence case-insensitively; sub-step titles match only within the same parent. Omit
+`subSteps` (including by using a plain title) to keep the checklist, or pass `[]` to clear it.
+
 **Stalled steps.** If the reminder says the active step is stalled (several turns without a plan
 update), finish it and mark it done with evidence, mark it `blocked` with a note, or revise the
 plan. Don't just re-mark it active to silence the alert.
@@ -100,7 +109,7 @@ does not execute a rollback. Normal manual mission flows continue to follow the 
 
 ## Do not
 
-- Branch, nest or reorder steps arbitrarily; the MVP is one linear checklist.
+- Branch the plan or nest sub-steps more than one level deep.
 - Copy conversation text into steps, notes or evidence. Keep entries short.
 - Edit `mission-flow.json` by hand; always use the tools so the activity trail stays consistent.
 - Open the canvas unprompted on every turn. Automatic mode opens it once per session; otherwise

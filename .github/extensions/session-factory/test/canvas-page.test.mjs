@@ -7,7 +7,7 @@ import vm from "node:vm";
 import { renderPage } from "../canvas-page.mjs";
 import { validateState } from "../schema.mjs";
 import { DEFAULT_SETTINGS } from "../settings.mjs";
-import { recordCompletionSignals, recordToolActivity, setPlan, summarize, updateStep } from "../store.mjs";
+import { recordCompletionSignals, recordToolActivity, setPlan, summarize, summarizeSession, updateStep } from "../store.mjs";
 
 function fakeElement(doc, id, dataset = {}) {
     const listeners = {};
@@ -112,6 +112,23 @@ const plan = () => {
     s = updateStep(s, { step: 1, status: "done", evidence: "Approved" });
     return updateStep(s, { step: 2, status: "active" });
 };
+
+test("canvas renders escaped sub-steps and their counts in all views before work starts", async () => {
+    const state = setPlan(null, { mission: "Ship", steps: [
+        { title: "Build", subSteps: ['Compile "<preview>"', "Package"] }, "Release",
+    ] });
+    const scope = { ...summarizeSession(state, []), settings: DEFAULT_SETTINGS };
+    const { evaluate } = await bootCanvas({ state: stateOf(state), sessionFlow: scope });
+    for (const view of ["list", "graph", "timeline"]) {
+        for (const render of [`render(${JSON.stringify(stateOf(state))})`, `renderSession(${JSON.stringify(scope)})`]) {
+            const html = evaluate(`view = '${view}'; ${render}`);
+            assert.match(html, /0\/2 sub-steps done/, view);
+            assert.match(html, /Compile &quot;&lt;preview&gt;&quot;/);
+            assert.match(html, /1\.1/);
+            assert.match(html, /<span class="badge pending">pending<\/span>/);
+        }
+    }
+});
 
 test("Session Factory opens history, compares runs and replays the selected source", async () => {
     const stage = { id: "build", title: "Build", status: "done", durationMs: 12000, retries: 1,

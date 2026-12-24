@@ -1,7 +1,7 @@
 # Session Factory
 
 A project-scoped GitHub Copilot extension that gives each Copilot session a persistent
-**mission flow**: one linear checklist (mission, ordered steps, active step, blocker, progress)
+**mission flow**: one ordered checklist (mission, steps with optional sub-steps, active step, blocker, progress)
 plus a short activity trail, shown in a **Session Flow** canvas. With automatic mission flow (on by
 default) it appears in every session and Copilot keeps it updated on each prompt and answer.
 
@@ -53,6 +53,15 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 - **Agent tools.** `mission_flow_get`, `mission_flow_set_plan`, `mission_flow_update_step`,
   `mission_flow_set_blocker`. Marking a step `done` is rejected without `evidence`; `blocked`
   requires a `note`; `skipped` removes a step from progress totals. Only one step can be `active`.
+- **Sub-steps.** In `mission_flow_set_plan`, mix plain titles with objects such as
+  `{ "title": "Build", "subSteps": ["Compile", "Package"] }`. Set a sub-step's status with
+  `mission_flow_update_step` by passing the 1-based `step` and `subStep` (e.g. `2` and `1`).
+  Sub-steps use the same statuses, evidence, and note rules. List, Graph, Timeline, and
+  Markdown/Mermaid exports show them under their parent, with a separate completion count
+  excluding skipped sub-steps. They do not change the parent's status, the mission blocker,
+  or overall step totals. Revisions match titles case-insensitively within the same parent;
+  omit `subSteps` to keep the existing checklist or pass `[]` to clear it. Existing saved
+  missions and flat plans still work.
 - **Per-turn guidance.** The `onUserPromptSubmitted` hook records a ≤120-character prompt excerpt
   in the activity trail and, while a mission exists, injects a short `additionalContext` reminder
   (mission, progress, active step, blocker, previous-turn outcome) that points to the skill.
@@ -61,8 +70,8 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   the active step was left incomplete. Turn ends **never** change step status.
 - **Canvas.** A loopback HTTP server per canvas instance serves the page and a JSON snapshot that
   the page polls every 1.5 s. The toolbar (top right) has a
-  **List / Graph** switch — List shows the checklist, Graph shows a flow from Start through each
-  step to Mission complete, with arrows colored by progress — and the ⚙ settings button. The
+  **List / Graph / Timeline** switch — List shows the checklist, Graph shows a flow from Start
+  through each step to Mission complete, and Timeline shows when work happened — and the ⚙ settings button. The
   toolbar switch is local to the open canvas. Settings include a **Default view** selector
   (List, Graph or Timeline) and a **Default flow** selector (Current Mission, Full Session, Session Factory or All Sessions); both
   apply to newly opened canvases and are remembered across sessions. **Auto-answer recommended

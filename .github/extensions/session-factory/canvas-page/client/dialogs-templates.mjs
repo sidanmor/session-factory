@@ -14,7 +14,8 @@ export const DIALOGS_TEMPLATES_SCRIPT = `async function openTemplates() {
     list.map((t) => '<div class="tpl"><div class="thead"><strong>' + esc(t.name) + (t.builtIn ? '' : ' <span class="badge pending">yours</span>') + '</strong><span>' +
       (t.builtIn ? '' : '<button class="btn danger" data-tpl-delete="' + esc(t.id) + '">Delete</button> ') +
       '<button class="btn primary" data-tpl-apply="' + esc(t.id) + '">Apply</button></span></div>' +
-      '<div class="detail">' + t.steps.map((s, i) => (i + 1) + '. ' + esc(s)).join(' · ') + '</div></div>').join('') +
+      '<div class="detail">' + t.steps.map((s, i) => (i + 1) + '. ' + esc(typeof s === 'string' ? s : s.title) +
+        (s.subSteps?.length ? ' (' + s.subSteps.map(esc).join(', ') + ')' : '')).join(' · ') + '</div></div>').join('') +
     (hasPlan ? '<h2>Save the current plan as a template</h2><div class="controls"><div class="line"><input class="txt" id="tpl-name" placeholder="Template name" aria-label="Template name" />' +
       '<button class="btn" id="tpl-save">Save</button></div></div>' : '') +
     '<div class="msg" id="tpl-msg" aria-live="polite"></div>';

@@ -10,8 +10,13 @@ function missionsFor(scope, summary) {
     return summary.currentMission ? [summary.currentMission] : [];
 }
 
-function stepLine(step) {
-    let line = `- [${MARK[step.status] ?? " "}] ${step.number}. ${step.title}${LABEL[step.status] ?? ""}`;
+function subStepSummary(step) {
+    const p = step.subStepProgress;
+    return p ? ` (${p.done}/${p.total} sub-steps done)` : "";
+}
+
+function stepLine(step, number) {
+    let line = `- [${MARK[step.status] ?? " "}] ${number}. ${step.title}${LABEL[step.status] ?? ""}${subStepSummary(step)}`;
     if (step.evidence) line += ` — ${step.evidence}`;
     if (step.status === "blocked" && step.note) line += ` — ${step.note}`;
     return line;
@@ -28,7 +33,10 @@ export function toMarkdown(scope, summary) {
         const current = m === summary.currentMission;
         lines.push(`## ${scope === "session" ? `${i + 1}. ` : ""}${m.mission}${current && scope === "session" ? " (current)" : ""}`, "");
         lines.push(`${m.progress.done}/${m.progress.total} steps done.`, "");
-        for (const step of m.steps) lines.push(stepLine(step));
+        for (const step of m.steps) {
+            lines.push(stepLine(step, step.number));
+            (step.subSteps ?? []).forEach((sub, i) => lines.push(`  ${stepLine(sub, `${step.number}.${i + 1}`)}`));
+        }
         if (m.blocker) lines.push("", `> Blocker: ${m.blocker.reason}`);
         lines.push("");
     });
@@ -55,9 +63,15 @@ export function toMermaid(scope, summary) {
         previous = head;
         for (const step of m.steps) {
             const id = `m${mi}s${step.number}`;
-            lines.push(`    ${id}["${step.number}. ${mermaidText(step.title)}"]`);
+            lines.push(`    ${id}["${step.number}. ${mermaidText(step.title)}${subStepSummary(step)}"]`);
             lines.push(`    ${previous} --> ${id}`);
             classes[step.status]?.push(id);
+            (step.subSteps ?? []).forEach((sub, i) => {
+                const subId = `${id}c${i + 1}`;
+                lines.push(`    ${subId}["${step.number}.${i + 1}. ${mermaidText(sub.title)} (${sub.status})"]`);
+                lines.push(`    ${id} -.-> ${subId}`);
+                classes[sub.status]?.push(subId);
+            });
             previous = id;
         }
     });

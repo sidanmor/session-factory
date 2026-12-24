@@ -51,6 +51,7 @@ function paintDrawerInfo() {
         : x.available === false ? '<div class="detail">No mission flow for this session on this machine.</div>' : '') + '</div>';
   }).join('');
   drawerInfo.innerHTML = '<p class="mission">' + esc(st.title) + '</p><dl class="kv">' + kv.map(([k, v]) => '<dt>' + k + '</dt><dd>' + v + '</dd>').join('') + '</dl>' +
+    subStepList(st) +
     (kids ? '<h2>Nested sessions (' + st.children.length + ')</h2>' + kids : '') +
     artifactList('Files changed', a.files, (v) => '<code>' + esc(v) + '</code>') +
     artifactList('Commits', a.commits, commitLinks) +
