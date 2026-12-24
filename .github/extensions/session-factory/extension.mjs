@@ -867,7 +867,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                             const mission = String(body.mission ?? "").trim()
                                 || (cur?.draft && cur.mission) || template.name;
                             return setPlan(cur, { mission, steps: template.steps, newMission: (cur?.steps?.length ?? 0) > 0 },
-                                undefined, { source: "user", action: "template", summary: `Applied template: ${template.name}` });
+                                undefined, { source: "user", action: "template", template, summary: `Applied template: ${template.name}` });
                         });
                         return sendJson(200, summarize(next));
                     } catch (err) {
@@ -1030,6 +1030,10 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 sendJson(200, await scanSessions(dirname(ws), {
                     currentSessionId: live?.sessionId,
                     force: url.searchParams.get("force") === "1",
+                    analytics: {
+                        repository: url.searchParams.get("repository"),
+                        template: url.searchParams.get("template"),
+                    },
                 }));
                 return;
             }

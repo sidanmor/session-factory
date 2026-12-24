@@ -543,6 +543,7 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
         carryLinks(prev, state);
     }
     delete state.draft;
+    if (meta.template) state.template = { id: meta.template.id, name: meta.template.name };
     const previous = new Map(state.steps.map((s) => [s.title.toLowerCase(), s]));
     const isRevision = state.steps.length > 0;
     const blockedTitle = state.blocker?.step ? state.steps[state.blocker.step - 1]?.title.toLowerCase() : null;
@@ -693,6 +694,11 @@ export function configuredRunHistory(state) {
     return history;
 }
 
+export function configuredStageRetries(stage) {
+    const attempts = Number.isSafeInteger(stage.attempt) ? stage.attempt : 0;
+    return Math.max(0, attempts - 1, (stage.attemptHistory?.length ?? 0) - 1);
+}
+
 function archiveConfiguredRun(state) {
     state.runHistory = clone(configuredRunHistory(state));
     return state;
@@ -733,7 +739,7 @@ export function summarizeConfiguredRunHistory(state) {
                 status: stage.status,
                 evidence: stage.evidence,
                 attempts,
-                retries: Math.max(0, stage.attempt - 1, attempts.length - 1),
+                retries: configuredStageRetries(stage),
                 durationMs: timed.length ? timed.reduce((total, attempt) =>
                     total + Math.max(0, Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)), 0) : null,
                 partialDuration: timed.length < Math.max(stage.attempt, attempts.length),
@@ -1393,6 +1399,9 @@ export function updateStep(prev, { step, subStep, status, evidence, note }, now 
         }
     }
 
+    if (target.status === "active" && target.idleTurns >= STALL_TURNS) target.wasStalled = true;
+    if (target.status === "blocked" || status === "blocked") target.wasBlocked = true;
+    if (target.wasBlocked) state.hadBlocker = true;
     target.status = status;
     target.updatedAt = now;
     if (isSubStep) {
@@ -1592,10 +1601,12 @@ export function setBlocker(prev, { reason, step }, now = new Date().toISOString(
     if (!prev || prev.steps.length === 0) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
     const state = clone(prev);
     const cleanReason = oneLine(reason, 300);
+    if (state.blocker || cleanReason) state.hadBlocker = true;
     if (!cleanReason) {
         if (state.blocker?.step) {
             const s = state.steps[state.blocker.step - 1];
             if (s?.status === "blocked") {
+                s.wasBlocked = true;
                 s.status = "pending";
                 s.updatedAt = now;
             }
@@ -1609,6 +1620,8 @@ export function setBlocker(prev, { reason, step }, now = new Date().toISOString(
     if (step !== undefined && step !== null) {
         stepNumber = stepIndex(state, step) + 1;
         const s = state.steps[stepNumber - 1];
+        if (s.status === "active" && s.idleTurns >= STALL_TURNS) s.wasStalled = true;
+        s.wasBlocked = true;
         s.status = "blocked";
         s.note = cleanReason;
         s.updatedAt = now;
@@ -1674,6 +1687,7 @@ export function recordTurnEnd(prev, { outcome, detail }, now = new Date().toISOS
     if (active && outcome === "completed") {
         const step = state.steps[active.number - 1];
         step.idleTurns = state.turn.planChangedThisTurn ? 0 : (step.idleTurns ?? 0) + 1;
+        if (step.idleTurns >= STALL_TURNS) step.wasStalled = true;
     }
     let text = `Turn ${outcome}`;
     if (detail) text += ` (${oneLine(detail, 80)})`;
@@ -1707,6 +1721,8 @@ function missionSnapshot(state) {
             ...(s.subSteps?.length ? { subStepProgress: progress({ steps: s.subSteps }) } : {}),
         })),
         blocker: state.blocker,
+        ...(state.hadBlocker ? { hadBlocker: true } : {}),
+        ...(state.template ? { template: state.template } : {}),
         progress: progress(state),
         draft: !!state.draft,
         startedAt: state.planCreatedAt ?? state.createdAt,

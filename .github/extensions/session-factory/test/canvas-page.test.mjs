@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderPage } from "../canvas-page.mjs";
+import { aggregateAnalytics, analyticsSample } from "../analytics.mjs";
 import { validateState } from "../schema.mjs";
 import { DEFAULT_SETTINGS, publicSettings } from "../settings.mjs";
 import { planHistory, recordCompletionSignals, recordToolActivity, setPlan, summarize, summarizeSession, updateStep } from "../store.mjs";
@@ -111,6 +112,7 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, team = 
         return respond({});
     };
     const context = vm.createContext({
+        URLSearchParams,
         document: doc, fetch, console, FormData,
         setInterval: (fn, ms) => { intervals.push(ms); return intervals.length; },
         setTimeout: () => 0,
@@ -397,6 +399,7 @@ test("All Sessions fetches the dashboard and nests child sessions under their pa
     const dashboard = {
         scannedAt: at,
         sessions: [session("a", "Parent", { children: ["b"], current: true }), session("b", "Child <x>", { stalled: true })],
+        analytics: aggregateAnalytics([analyticsSample(plan(), "owner/repo")]),
     };
     const page = await bootCanvas({ state: stateOf(plan()), dashboard });
     page.scopeButtons.find((b) => b.dataset.scope === "dashboard").fire("click");
@@ -409,6 +412,12 @@ test("All Sessions fetches the dashboard and nests child sessions under their pa
     assert.match(root, /1 stalled/);
     assert.match(root, /class="card current"[\s\S]*Parent[\s\S]*class="nest"[\s\S]*↳ Child &lt;x&gt;/);
     assert.match(root, /data-open-session="b"/);
+    assert.match(root, /<h2 id="analytics-heading">Analytics<\/h2>/);
+    page.el("root").fire("change", { target: { dataset: { analyticsFilter: "repository" }, value: "owner/repo" } });
+    await flush();
+    assert.ok(page.requests.some((r) => r.path === "./dashboard?repository=owner%2Frepo"));
+    assert.match(page.el("root").innerHTML, /value="owner\/repo" selected/);
+    assert.match(page.el("root").innerHTML, /2 sessions with a mission flow/);
 });
 
 test("Team reads snapshots without publishing and renders separate sub-step progress", async () => {
