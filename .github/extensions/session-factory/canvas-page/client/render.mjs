@@ -14,6 +14,12 @@ function progressSummary({ progress, activeStep, turn }, unit = 'steps') {
     '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
     (activeStep !== undefined ? '<div class="muted">Active: ' + active + (turn?.state === 'running' ? ' · turn in progress' : '') + '</div>' : '');
 }
+function missionEta(mission) {
+  const finish = projectedFinish(mission, Date.now());
+  if (!mission?.steps.some((step) => step && !['done', 'skipped'].includes(step.status))) return '';
+  return '<div class="muted" id="mission-eta">Projected finish: <span>' +
+    (finish === null ? 'Not enough timing data' : esc(stamp(finish))) + '</span></div>';
+}
 function stalledBanner(st) {
   if (!st) return '';
   return '<div class="stalled" role="status"><span><strong>Stalled:</strong> step ' + st.number + ' has been active for ' + st.idleTurns +
@@ -157,7 +163,7 @@ function render(s) {
     : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [...stepTimelineRows(st), ...(st.children || []).map(childRow)]), 'No step has started yet.')
     : listView(s);
   return pageHead('Current Mission', tag) + factory +
-    '<div class="summary"><p class="mission">' + esc(s.mission) + '</p>' + progressSummary(s) + '</div>' +
+    '<div class="summary"><p class="mission">' + esc(s.mission) + '</p>' + progressSummary(s) + missionEta(s) + '</div>' +
     readOnly + turn + blocker + supervisorPanel(s) + stalledBanner(s.stalledStep) + nestedStrip(s) +
     '<div class="hint">Click a step for details or to Ask Copilot.</div>' + body + activityList(s);
 }
@@ -207,7 +213,7 @@ function renderSession(s) {
   return pageHead('Full Session', automaticTag(s.settings.autoMissionFlow)) +
     '<p class="sub">Every mission saved in this session, oldest first, and the requests that led to them.</p>' +
     '<div class="summary">' + (s.currentMission ? '<p class="mission"><span class="muted">Current mission</span><br>' + esc(s.currentMission.mission) + '</p>' : '') +
-    progressSummary(s) + '</div>' + stalledBanner(s.stalledStep) + body +
+    progressSummary(s) + missionEta(s.currentMission) + '</div>' + stalledBanner(s.stalledStep) + body +
     '<h2>Session requests</h2><p class="muted">Requests from the chat, including those without a saved plan.</p>' +
     '<ol class="activity">' + (history || '<li class="muted">No requests yet.</li>') + '</ol>';
 }

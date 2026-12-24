@@ -30,6 +30,7 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { joinSession, createCanvas } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
+import { MAX_ESTIMATE_MINUTES } from "./schema.mjs";
 import {
     MissionFlowError,
     ReadOnlyStateError,
@@ -81,6 +82,7 @@ import {
     planHistory,
     restorePlanRevision,
     undoPlanChange,
+    updateStepEstimate,
 } from "./store.mjs";
 import {
     MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS, SCOPES, VIEWS,
@@ -282,7 +284,7 @@ function asToolResult(state, headline) {
 }
 
 function toolStepLine(number, st) {
-    return `${number}. [${st.status}] ${st.title}${st.evidence ? ` (evidence: ${st.evidence})` : ""}${st.note ? ` (note: ${st.note})` : ""}`;
+    return `${number}. [${st.status}] ${st.title}${st.estimateMinutes === undefined ? "" : ` (estimate: ${st.estimateMinutes} min)`}${st.evidence ? ` (evidence: ${st.evidence})` : ""}${st.note ? ` (note: ${st.note})` : ""}`;
 }
 
 function toolHandler(fn) {
@@ -328,13 +330,17 @@ const tools = [
                                 properties: {
                                     title: { type: "string" },
                                     subSteps: { type: "array", items: { type: "string" } },
+                                    estimateMinutes: {
+                                        anyOf: [{ type: "integer", minimum: 1, maximum: MAX_ESTIMATE_MINUTES }, { type: "null" }],
+                                        description: "Optional estimate in minutes. Omit to retain it on revision; null clears it.",
+                                    },
                                 },
                                 required: ["title"],
                                 additionalProperties: false,
                             },
                         ],
                     },
-                    description: "Ordered step titles or {title, subSteps} objects. Omit subSteps to keep a matching step's checklist; pass [] to clear it.",
+                    description: "Ordered step titles or objects with title, optional subSteps and optional estimateMinutes. Omit subSteps to keep a matching step's checklist; pass [] to clear it.",
                 },
             },
             required: ["mission", "steps"],
@@ -739,7 +745,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
             const ws = workspaceOrNull(live);
             const url = new URL(req.url ?? "/", "http://127.0.0.1");
             const authorized = req.headers["x-session-factory-token"] === token;
-            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session", "/supervisor", "/plan-history"];
+            const protectedRoutes = ["/session-flow", "/step-estimate", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session", "/supervisor", "/plan-history"];
             if (protectedRoutes.includes(url.pathname) && !authorized) {
                 sendJson(403, { error: "forbidden" });
                 return;
@@ -758,6 +764,17 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 const steps = [...(summary.currentMission?.steps ?? []), ...summary.pastMissions.flatMap((mission) => mission.steps)];
                 sendJson(200, { ...summary, gitHubStatuses: gitHubStatuses(steps), settings: await loadSettings() });
                 return;
+            }
+            if (url.pathname === "/step-estimate" && req.method === "POST") {
+                if (!ws) return sendJson(400, { error: "This session has no workspace." });
+                const body = await readJsonBody(req);
+                try {
+                    await withState(ws, (cur) => updateStepEstimate(cur, body ?? {}));
+                    return sendJson(200, { saved: true });
+                } catch (err) {
+                    if (!userError(err)) throw err;
+                    return;
+                }
             }
             if (url.pathname === "/supervisor" && req.method === "POST") {
                 if (!ws) return sendJson(400, { error: "This session has no workspace." });

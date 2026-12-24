@@ -53,6 +53,9 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 - **Agent tools.** `mission_flow_get`, `mission_flow_set_plan`, `mission_flow_update_step`,
   `mission_flow_set_blocker`. Marking a step `done` is rejected without `evidence`; `blocked`
   requires a `note`; `skipped` removes a step from progress totals. Only one step can be `active`.
+  Step objects can include `estimateMinutes` alongside `subSteps`. Estimates are optional
+  whole minutes (1–525600). An unchanged title keeps its estimate unless you supply a new
+  value or `estimateMinutes: null` to clear it.
 - **Sub-steps.** In `mission_flow_set_plan`, mix plain titles with objects such as
   `{ "title": "Build", "subSteps": ["Compile", "Package"] }`. Set a sub-step's status with
   `mission_flow_update_step` by passing the 1-based `step` and `subStep` (e.g. `2` and `1`).
@@ -118,7 +121,7 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 ## Step details and more
 
 - **Step details.** Click any step (List, Graph or Timeline) to open a drawer with its status,
-  start/finish time and duration, the prompt that started it, the latest reply excerpt, evidence,
+  start/finish time, estimated and actual duration, the prompt that started it, the latest reply excerpt, evidence,
   and the files changed, commits, GitHub links and shell commands recorded while it was active.
   Files come from built-in edit tools (`fileEdits`), commits and links are parsed from tool
   output, and the extension ignores its own `mission_flow_*` tools.
@@ -128,6 +131,14 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   The canvas refreshes in the background and caches each result for 60 seconds. If `gh` is
   missing, unauthenticated, or can't read a link, the link remains usable and shows
   **Status unavailable**.
+- **Effort and ETA.** Save or clear an estimate in the current step's drawer (archived missions
+  are read-only). The Timeline flags steps that have run longer than their estimate. The mission
+  summary projects a finish time by adding the remaining estimates to the current time. For
+  steps without an estimate, it uses the average of timed, completed steps in this session,
+  including archived missions. Elapsed wall-clock time on active or blocked steps counts toward
+  their budget, with remaining time floored at zero. Done and skipped steps contribute no
+  remaining time. If any remaining step has neither an estimate nor timing history, no ETA is shown.
+  Plan history includes estimate changes, so restoring a revision restores its estimates too.
 - **Ask Copilot.** *Continue this step*, *Verify this step*, *Explain status* and *Start in nested
   session* send a `[Session Flow] …` message to the chat as you (`session.send` on the joined
   session). *Start in nested session* asks Copilot to mark the step active, open a coordinated

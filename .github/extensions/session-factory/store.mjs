@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { getCatalogStage, isRemovedStageId } from "./stage-catalog.mjs";
 import {
     MAX_ACTIVITY,
+    MAX_ESTIMATE_MINUTES,
     MAX_FINISHED_RUNS,
     FINISHED_RUN_STATUSES,
     MAX_PLAN_HISTORY,
@@ -18,6 +19,7 @@ import {
     TURN_OUTCOMES,
     SchemaError,
     isNewerFile,
+    isStepEstimate,
     migrateState,
     readSchemaVersion,
     validateState,
@@ -251,6 +253,7 @@ const MAX_PRIOR_EVIDENCE = 5;
 
 function stepSnapshot(s) {
     const snap = { title: s.title, status: s.status };
+    if (s.estimateMinutes !== undefined) snap.estimateMinutes = s.estimateMinutes;
     if (s.evidence) snap.evidence = s.evidence;
     if (s.note) snap.note = s.note;
     if (Array.isArray(s.subSteps)) snap.subSteps = s.subSteps.map(stepSnapshot);
@@ -275,6 +278,11 @@ function diffStepLists(prevSteps, nextSteps, diff, prefix = "") {
     const matched = [];
     const compare = (old, step) => {
         if (old.status !== step.status) diff.statusChanged.push({ title: label(step.title), from: old.status, to: step.status });
+        if (old.estimateMinutes !== step.estimateMinutes) {
+            (diff.estimateChanged ??= []).push({
+                title: label(step.title), from: old.estimateMinutes ?? null, to: step.estimateMinutes ?? null,
+            });
+        }
         if (!prefix) diffStepLists(old.subSteps ?? [], step.subSteps ?? [], diff, `${step.title} › `);
     };
     nextSteps.forEach((step, i) => {
@@ -324,7 +332,7 @@ export function diffPlans(before, after) {
     return diff;
 }
 export function isEmptyDiff(diff) {
-    return !diff.mission && !diff.blocker && !diff.reordered
+    return !diff.mission && !diff.blocker && !diff.reordered && !diff.estimateChanged?.length
         && [diff.added, diff.removed, diff.renamed, diff.statusChanged].every((list) => list.length === 0);
 }
 
@@ -415,6 +423,7 @@ function restoreSteps(state, currentSteps, snapshots, revision, now, parentTitle
         else delete step.finishedAt;
         if (snap.status !== "active" && snap.status !== "done") delete step.signals;
         if (parentTitle === null) {
+            applyEstimate(step, snap.estimateMinutes ?? null);
             step.idleTurns = 0;
             if (Array.isArray(snap.subSteps)) {
                 step.subSteps = restoreSteps(state, old?.subSteps ?? [], snap.subSteps, revision, now, snap.title);
@@ -492,7 +501,7 @@ export function planStep(input) {
     if (!input || typeof input.title !== "string" || !oneLine(input.title, 200)) {
         throw new MissionFlowError("Each step must be a title string or an object with a non-empty title.");
     }
-    const { subSteps } = input;
+    const { subSteps, estimateMinutes } = input;
     if (subSteps !== undefined && (!Array.isArray(subSteps) ||
         !subSteps.every((s) => typeof s === "string" && oneLine(s, 200)))) {
         throw new MissionFlowError("subSteps must be an array of non-empty title strings; deeper nesting is not supported.");
@@ -500,13 +509,23 @@ export function planStep(input) {
     return {
         title: oneLine(input.title, 200),
         ...(subSteps === undefined ? {} : { subSteps: subSteps.map((s) => oneLine(s, 200)) }),
+        ...(estimateMinutes === undefined ? {} : { estimateMinutes }),
     };
+}
+
+function applyEstimate(step, estimateMinutes) {
+    if (estimateMinutes === null) delete step.estimateMinutes;
+    else if (isStepEstimate(estimateMinutes)) {
+        step.estimateMinutes = estimateMinutes;
+    } else if (estimateMinutes !== undefined) {
+        throw new MissionFlowError(`estimateMinutes must be an integer from 1 to ${MAX_ESTIMATE_MINUTES}, or null to clear it.`);
+    }
 }
 
 /**
  * Create or replace the plan. When revising an existing plan, steps whose
  * title matches an existing step (case-insensitive) keep their status,
- * evidence and note, so replanning never silently un-completes work.
+ * evidence, note and estimate unless the estimate is explicitly changed.
  */
 export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString(), meta = {}) {
     const planned = (steps ?? []).map(planStep).filter((s) => s.title);
@@ -528,9 +547,10 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     const isRevision = state.steps.length > 0;
     const blockedTitle = state.blocker?.step ? state.steps[state.blocker.step - 1]?.title.toLowerCase() : null;
     state.mission = oneLine(mission, 500);
-    state.steps = planned.map(({ title, subSteps }) => {
+    state.steps = planned.map(({ title, subSteps, estimateMinutes }) => {
         const old = previous.get(title.toLowerCase());
         const next = old ? { ...old, title } : { title, status: "pending", updatedAt: now };
+        applyEstimate(next, estimateMinutes);
         if (subSteps?.length) {
             const previousSubSteps = [...(old?.subSteps ?? [])];
             next.subSteps = subSteps.map((subTitle) => {
@@ -558,6 +578,24 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
         action: meta.action ?? (archive ? "new-mission" : isRevision ? "revise-plan" : "set-plan"),
         summary: meta.summary ?? summary,
     }, now);
+    return state;
+}
+
+export function updateStepEstimate(prev, { step, title, missionStartedAt, estimateMinutes }, now = new Date().toISOString()) {
+    if (!prev?.steps?.length) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
+    const i = stepIndex(prev, step);
+    if (missionStartedAt !== (prev.planCreatedAt ?? prev.createdAt) || title !== prev.steps[i].title) {
+        throw new MissionFlowError("The mission or step changed; reopen the step before editing its estimate.");
+    }
+    if (estimateMinutes === undefined) throw new MissionFlowError("Provide estimateMinutes, or null to clear it.");
+    const state = clone(prev);
+    const target = state.steps[i];
+    applyEstimate(target, estimateMinutes);
+    if (target.estimateMinutes === prev.steps[i].estimateMinutes) return prev;
+    target.updatedAt = now;
+    const summary = `Step ${i + 1} estimate ${estimateMinutes === null ? "cleared" : `set to ${estimateMinutes} min`}: ${target.title}`;
+    touchPlan(state, summary, now);
+    recordRevision(state, prev, { source: "user", action: "update-estimate", summary }, now);
     return state;
 }
 
@@ -1677,9 +1715,51 @@ function missionSnapshot(state) {
     };
 }
 
+export function elapsedStepMs(start, end) {
+    if (!start || end == null) return null;
+    const ms = new Date(end).getTime() - Date.parse(start);
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+export function stepSlipMs(step, now) {
+    if (!step.estimateMinutes || step.status === "skipped") return 0;
+    const end = step.finishedAt ?? (["active", "blocked"].includes(step.status) ? now : null);
+    const elapsed = elapsedStepMs(step.startedAt, end);
+    return elapsed === null ? 0 : Math.max(0, elapsed - step.estimateMinutes * 60000);
+}
+
+export function projectedFinish(mission, now) {
+    const remaining = mission?.steps?.filter((step) => step && !["done", "skipped"].includes(step.status));
+    if (!remaining?.length) return null;
+    let finish = now;
+    for (const step of remaining) {
+        const budget = step.estimateMinutes ? step.estimateMinutes * 60000 : mission.historicalAverageMs;
+        if (budget == null) return null;
+        const elapsed = ["active", "blocked"].includes(step.status) ? elapsedStepMs(step.startedAt, now) ?? 0 : 0;
+        finish += Math.max(0, budget - elapsed);
+    }
+    return finish;
+}
+
+function historicalAverageMs(state) {
+    let total = 0;
+    let count = 0;
+    for (const mission of [...(state.pastMissions ?? []), state]) {
+        for (const step of mission.steps) {
+            if (step?.status !== "done" || !step.finishedAt) continue;
+            const ms = elapsedStepMs(step.startedAt, step.finishedAt);
+            if (ms > 0) {
+                total += ms;
+                count++;
+            }
+        }
+    }
+    return count ? total / count : null;
+}
+
 export function summarizeSession(state, prompts) {
     const pastMissions = state?.pastMissions ?? [];
-    const currentMission = state?.mission ? missionSnapshot(state) : null;
+    const currentMission = state?.mission ? { ...missionSnapshot(state), historicalAverageMs: historicalAverageMs(state) } : null;
     const sessionProgress = currentMission ? { ...currentMission.progress } : { done: 0, total: 0 };
     for (const { progress: archived } of pastMissions) {
         sessionProgress.done += archived.done;
@@ -1687,6 +1767,7 @@ export function summarizeSession(state, prompts) {
     }
     return {
         pastMissions,
+        ...(isReadOnlyState(state) ? { readOnly: true } : {}),
         currentMission,
         progress: sessionProgress,
         activeStep: activeStep(state),
@@ -1706,6 +1787,7 @@ export function summarize(state) {
         exists: true,
         ...(readOnly ? { readOnly, schemaVersion: state.schemaVersion } : {}),
         ...missionSnapshot(state),
+        historicalAverageMs: historicalAverageMs(state),
         activeStep: activeStep(state),
         stalledStep: stalledStep(state),
         completionSuggestion: completionSuggestion(state),

@@ -24,6 +24,7 @@ function fakeElement(doc, id, dataset = {}) {
         contains(node) { return node === this || node?.parentNode === this; },
         closest() { return null; },
         matches() { return false; },
+        querySelector() { return null; },
         querySelectorAll() { return []; },
         checkValidity() { return true; },
         get valueAsNumber() { return Number(this.value); },
@@ -113,6 +114,35 @@ const plan = () => {
     s = updateStep(s, { step: 1, status: "done", evidence: "Approved" });
     return updateStep(s, { step: 2, status: "active" });
 };
+
+test("step drawer compares timings and submits estimate changes without losing sub-steps", async () => {
+    const now = new Date();
+    const startedAt = new Date(now.getTime() - 180000).toISOString();
+    let state = setPlan(null, { mission: "Ship", steps: [
+        { title: "Build", estimateMinutes: 2, subSteps: ["Compile"] }, { title: "Release", estimateMinutes: 10 },
+    ] }, startedAt);
+    state = updateStep(state, { step: 1, status: "active" }, startedAt);
+    const page = await bootCanvas({ state: stateOf(state, { defaultView: "timeline" }) });
+    const controls = page.el("drawer-controls");
+    const form = fakeElement(page.doc, "estimate-form");
+    const input = fakeElement(page.doc, "estimate");
+    input.value = "6";
+    form.elements = { estimateMinutes: input };
+    const status = fakeElement(page.doc, "estimate-status");
+    form.querySelector = (selector) => selector === "button" ? fakeElement(page.doc, "save") : status;
+    controls.querySelector = () => form;
+    page.evaluate("openDrawer(null, 1)");
+    assert.match(page.el("root").innerHTML, /Over estimate by 1 min/);
+    assert.match(page.el("root").innerHTML, /Projected finish:/);
+    assert.match(page.el("drawer-info").innerHTML, /Estimate<\/dt><dd>2 min/);
+    assert.match(page.el("drawer-info").innerHTML, /Actual duration/);
+    assert.match(page.el("drawer-info").innerHTML, /Compile/);
+    form.fire("submit");
+    await flush();
+    assert.deepEqual(page.requests.find((r) => r.path === "./step-estimate")?.body,
+        { step: 1, title: "Build", missionStartedAt: startedAt, estimateMinutes: 6 });
+    assert.equal(status.textContent, "Estimate saved.");
+});
 
 test("canvas renders escaped sub-steps and their counts in all views before work starts", async () => {
     const state = setPlan(null, { mission: "Ship", steps: [
