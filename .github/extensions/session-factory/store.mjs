@@ -17,6 +17,7 @@ import {
     readSchemaVersion,
     validateState,
 } from "./schema.mjs";
+import { SIGNAL_LABELS } from "./activity.mjs";
 
 export { MAX_ACTIVITY, SCHEMA_VERSION, STATE_VERSION, STEP_STATUSES, TURN_OUTCOMES };
 export const STALL_TURNS = 3;
@@ -262,7 +263,9 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     const archive = newMission && prev?.steps.length > 0;
     const state = prev && !archive ? clone(prev) : emptyState(now);
     if (archive) {
-        state.pastMissions = [...(prev.pastMissions ?? []), missionSnapshot(prev)];
+        const archived = missionSnapshot(prev);
+        archived.steps = archived.steps.map(({ signals, ...step }) => step);
+        state.pastMissions = [...(prev.pastMissions ?? []), archived];
         state.turn.state = prev.turn.state;
         if (prev.lastPrompt) state.lastPrompt = prev.lastPrompt;
         carryLinks(prev, state);
@@ -963,6 +966,7 @@ export function updateStep(prev, { step, status, evidence, note }, now = new Dat
             if (s !== target && s.status === "active") {
                 s.status = "pending";
                 s.updatedAt = now;
+                delete s.signals;
             }
         }
     }
@@ -970,6 +974,7 @@ export function updateStep(prev, { step, status, evidence, note }, now = new Dat
     target.status = status;
     target.updatedAt = now;
     target.idleTurns = 0;
+    if (status !== "active" && status !== "done") delete target.signals;
     if (status === "active") startTiming(state, target, now);
     if (status === "done" || status === "skipped") target.finishedAt = now;
     else delete target.finishedAt;
@@ -1026,6 +1031,47 @@ export function recordToolActivity(prev, activity, now = new Date().toISOString(
         }
     }
     return changed ? state : prev;
+}
+
+const MAX_SIGNALS = 8;
+
+/**
+ * Record completion signals (see activity.detectCompletionSignals) on the
+ * active step. A failed check removes earlier positive signals of its kind.
+ * Never changes step status: signals only suggest that the user verify.
+ */
+export function recordCompletionSignals(prev, signals, now = new Date().toISOString()) {
+    const i = prev?.steps?.findIndex((s) => s.status === "active") ?? -1;
+    if (i < 0 || !signals?.length) return prev;
+    const state = clone(prev);
+    const step = state.steps[i];
+    let list = [...(step.signals ?? [])];
+    for (const { kind, ok, detail } of signals) {
+        if (!kind) continue;
+        list = list.filter((entry) => entry.kind !== kind);
+        if (ok) list.push({ at: now, kind, detail: oneLine(detail, 200) });
+    }
+    if (list.length > MAX_SIGNALS) list = list.slice(-MAX_SIGNALS);
+    const before = JSON.stringify(step.signals ?? []);
+    if (JSON.stringify(list) === before) return prev;
+    if (list.length) step.signals = list;
+    else delete step.signals;
+    return state;
+}
+
+/**
+ * A non-binding "looks done" suggestion for the active step when it has
+ * recorded completion signals. Null otherwise.
+ */
+export function completionSuggestion(state) {
+    const active = activeStep(state);
+    if (!active?.signals?.length || state.blocker) return null;
+    return {
+        step: active.number,
+        title: active.title,
+        signals: active.signals.map(({ kind, detail, at }) => ({ kind, detail, at })),
+        since: active.signals.at(-1).at,
+    };
 }
 
 // ---- Nested sessions ----
@@ -1260,6 +1306,7 @@ export function summarize(state) {
         ...missionSnapshot(state),
         activeStep: activeStep(state),
         stalledStep: stalledStep(state),
+        completionSuggestion: completionSuggestion(state),
         turn: state.turn,
         activity: state.activity,
         children: state.children ?? [],
@@ -1318,6 +1365,13 @@ function missionReminder(state, { auto }) {
     if (stalled) {
         lines.push(
             `Stalled: step ${stalled.number} has been active for ${stalled.idleTurns} turns without a plan update. Finish it, mark it blocked with a note, or revise the plan.`,
+        );
+    }
+    const suggestion = completionSuggestion(state);
+    if (suggestion) {
+        const seen = suggestion.signals.map((s) => SIGNAL_LABELS[s.kind] ?? s.kind).join(", ");
+        lines.push(
+            `Completion signals for step ${suggestion.step} (${seen}) suggest it may be done. This is a hint, not proof: verify the real state before marking it done with evidence.`,
         );
     }
     if (state.turn?.lastOutcome && state.turn.lastOutcome !== "completed") {
