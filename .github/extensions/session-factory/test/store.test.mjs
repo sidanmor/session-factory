@@ -269,6 +269,7 @@ test("settings default to automatic mission flow and recommended decisions, and 
             autoMissionFlow: true,
             autoAnswerRecommendedChoices: true,
             decisionTimeoutSeconds: 60,
+            recommendedOptionTimeoutSeconds: 60,
             defaultView: "list",
             defaultScope: "mission",
         };
@@ -282,27 +283,17 @@ test("settings default to automatic mission flow and recommended decisions, and 
         assert.deepEqual(await saveSettings({ defaultScope: "session" }, file), { ...defaults, autoMissionFlow: false, defaultView: "graph", defaultScope: "session" });
         assert.deepEqual(await saveSettings({ defaultScope: "invalid" }, file), { ...defaults, autoMissionFlow: false, defaultView: "graph", defaultScope: "session" });
         assert.deepEqual(normalizeSettings({ autoMissionFlow: false, view: "graph" }), {
+            ...defaults,
             autoMissionFlow: false,
-            autoAnswerRecommendedChoices: true,
-            decisionTimeoutSeconds: 60,
             defaultView: "graph",
-            defaultScope: "mission",
         });
-        assert.deepEqual(normalizeSettings({ defaultView: "list", view: "graph" }), {
-            autoMissionFlow: true,
-            autoAnswerRecommendedChoices: true,
-            decisionTimeoutSeconds: 60,
-            defaultView: "list",
-            defaultScope: "mission",
-        });
+        assert.deepEqual(normalizeSettings({ defaultView: "list", view: "graph" }), defaults);
         await mkdir(join(dir, "extensions", "session-factory", "artifacts"), { recursive: true });
         await writeFile(file, JSON.stringify({ autoMissionFlow: false, view: "graph" }));
         assert.deepEqual(await loadSettings(file), {
+            ...defaults,
             autoMissionFlow: false,
-            autoAnswerRecommendedChoices: true,
-            decisionTimeoutSeconds: 60,
             defaultView: "graph",
-            defaultScope: "mission",
         });
     } finally {
         await rm(dir, { recursive: true, force: true });

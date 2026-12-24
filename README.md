@@ -49,7 +49,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   Factory submits defaults only for agent-initiated structured forms where every field has an
   explicit default that matches an allowed choice; it shows the countdown in the canvas. Legacy
   choice prompts, forms without complete valid defaults, MCP-originated prompts, and approval or
-  permission requests are never auto-answered. Disabling the setting cancels active countdowns.
+  permission requests are excluded from this form setting. Disabling it cancels active form countdowns.
   Settings are saved through a per-server-token POST.
 
 ### Session Supervisor
@@ -242,6 +242,15 @@ canvas instances use the selected defaults. Existing `view` preferences are migr
 
 When off, the extension behaves as before: nothing opens automatically, no draft is created, and
 tracking starts only once the agent sets a plan.
+
+### Recommended option timeout
+
+Session Flow settings include **Recommended option timeout**, which defaults to **60 seconds**.
+Set it to `0` to disable automatic selection. Changes apply to new Copilot plan prompts, not
+ones already pending. The countdown is shown in Session Flow but continues while the canvas
+is closed. On expiry, Session Factory selects only Copilot's explicit recommendation if the
+same plan prompt is still pending. A manual response or cancellation stops the countdown.
+This does not auto-approve permissions, future edits, or Session Factory workflow gates.
 
 ## Installation
 

@@ -73,8 +73,12 @@ import {
     summarizeSession,
     updateStep,
 } from "./store.mjs";
-import { SCOPES, VIEWS, isValidDecisionTimeoutSeconds, loadSettings, saveSettings } from "./settings.mjs";
+import {
+    MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS, SCOPES, VIEWS,
+    isRecommendedOptionTimeout, isValidDecisionTimeoutSeconds, loadSettings, saveSettings,
+} from "./settings.mjs";
 import { recommendedFormValues, submitRecommendedDecision } from "./decisions.mjs";
+import { trackRecommendedOption } from "./recommended-option.mjs";
 import {
     isSupervisorRequest, reviewSupervisorTurn, shouldReviewSupervisorTurn,
     SUPERVISOR_MODES, SUPERVISOR_PREFIX, supervisorSnapshot,
@@ -116,6 +120,7 @@ const ASK_ACTIONS = {
 };
 
 let session; // assigned once joinSession resolves
+let recommendedOption;
 const servers = new Map(); // canvas instanceId -> { server, url }
 let lastWorkingDirectory = null; // session working directory reported by the canvas host
 let activeRunMessageId = null;
@@ -870,6 +875,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     ...(ws && authorized ? { supervisor: supervisorSnapshot(state) } : {}),
                     decisionTimeouts: settings.autoAnswerRecommendedChoices ? decisionTimeoutSnapshot() : [],
                     settings,
+                    recommendedOptionDeadline: authorized ? recommendedOption?.deadline() ?? null : null,
                 });
                 return;
             }
@@ -918,6 +924,13 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                         return;
                     }
                     patch.defaultScope = body.defaultScope;
+                }
+                if ("recommendedOptionTimeoutSeconds" in body) {
+                    if (!isRecommendedOptionTimeout(body.recommendedOptionTimeoutSeconds)) {
+                        sendJson(400, { error: `Recommended option timeout must be a whole number from 0 to ${MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS} seconds.` });
+                        return;
+                    }
+                    patch.recommendedOptionTimeoutSeconds = body.recommendedOptionTimeoutSeconds;
                 }
                 if (Object.keys(patch).length === 0) {
                     sendJson(400, { error: "no supported setting in request" });
@@ -1004,6 +1017,8 @@ session = await joinSession({
         }),
     ] },
 });
+
+recommendedOption = trackRecommendedOption(session, loadSettings);
 
 // Turn lifecycle. Only root-agent events count (sub-agent events carry agentId).
 session.on("user.message", (event) => {

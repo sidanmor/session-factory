@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
     DEFAULT_SETTINGS,
+    MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS,
     isValidDecisionTimeoutSeconds,
     loadSettings,
     normalizeSettings,
@@ -33,6 +34,24 @@ test("auto-answer and timeout preferences persist in global settings", async () 
         assert.equal(saved.autoAnswerRecommendedChoices, false);
         assert.equal(saved.decisionTimeoutSeconds, 45);
         assert.deepEqual(await loadSettings(file), saved);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("the separate plan approval timeout defaults to 60 seconds and persists valid edits including 0", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "session-factory-plan-timeout-"));
+    try {
+        const file = settingsFilePath(dir);
+        assert.equal((await loadSettings(file)).recommendedOptionTimeoutSeconds, 60);
+        await saveSettings({ recommendedOptionTimeoutSeconds: 15, decisionTimeoutSeconds: 45 }, file);
+        for (const invalid of ["5", -1, 2.5, MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS + 1]) {
+            assert.equal((await saveSettings({ recommendedOptionTimeoutSeconds: invalid }, file)).recommendedOptionTimeoutSeconds, 15);
+        }
+        await saveSettings({ recommendedOptionTimeoutSeconds: 0 }, file);
+        const settings = await loadSettings(file);
+        assert.equal(settings.recommendedOptionTimeoutSeconds, 0);
+        assert.equal(settings.decisionTimeoutSeconds, 45);
     } finally {
         await rm(dir, { recursive: true, force: true });
     }

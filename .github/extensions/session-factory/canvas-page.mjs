@@ -4,6 +4,8 @@
 // timing, prompt, reply, artifacts, Ask Copilot actions and edit controls.
 // The drawer and dialogs live outside #root so polling never wipes forms.
 
+import { DEFAULT_SETTINGS, MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS } from "./settings.mjs";
+
 export function renderPage(token) {
     return `<!doctype html>
 <html>
@@ -245,11 +247,15 @@ export function renderPage(token) {
     <label class="row">
       <input type="checkbox" id="auto-answer" />
       <span>Auto-answer recommended choices
-        <div class="muted">After the timeout, submit only agent-initiated forms where every field has an explicit, valid recommended choice. Other prompts always wait for you.</div>
+        <div class="muted">For agent-initiated forms only. Every field must have an explicit, valid recommended choice.</div>
       </span>
     </label>
     <label class="setting" for="decision-timeout">Decision timeout (seconds)
       <input type="number" id="decision-timeout" min="1" max="86400" step="1" />
+    </label>
+    <label class="setting" for="recommended-timeout">Recommended option timeout (seconds)
+      <input type="number" id="recommended-timeout" min="0" max="${MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS}" step="1" required disabled aria-describedby="recommended-timeout-help" />
+      <span class="muted" id="recommended-timeout-help">Applies to new Copilot plan approvals. Set to 0 to turn it off.</span>
     </label>
     <label class="setting" for="supervisor-mode">Session Supervisor (this session)
       <select id="supervisor-mode" disabled>
@@ -705,6 +711,8 @@ const decisionTimeoutStatus = document.getElementById('decision-timeouts');
 const defaultViewBox = document.getElementById('default-view');
 const defaultScopeBox = document.getElementById('default-scope');
 const status = document.getElementById('settings-status');
+const recommendedTimeoutBox = document.getElementById('recommended-timeout');
+let recommendedDeadline = null;
 const viewSeg = document.getElementById('view-seg');
 const viewButtons = Array.from(document.querySelectorAll('[data-view]'));
 const scopeButtons = Array.from(document.querySelectorAll('[data-scope]'));
@@ -736,11 +744,16 @@ async function postSettings(patch) {
 }
 function updateDecisionTimeoutStatus() {
   const deadlines = lastState?.decisionTimeouts || [];
-  decisionTimeoutStatus.hidden = deadlines.length === 0;
-  decisionTimeoutStatus.textContent = deadlines.map((item) => {
-    const seconds = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1000));
+  const now = Date.now();
+  const messages = deadlines.map((item) => {
+    const seconds = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - now) / 1000));
     return 'Recommended choice will be submitted in ' + seconds + 's: ' + item.question;
-  }).join(' · ');
+  });
+  const planSeconds = Math.ceil((recommendedDeadline - now) / 1000);
+  if (planSeconds > 0) messages.push('Session Factory will select the recommended plan option in ' + planSeconds + 's unless you respond first.');
+  const text = messages.join(' · ');
+  decisionTimeoutStatus.hidden = !text;
+  if (decisionTimeoutStatus.textContent !== text) decisionTimeoutStatus.textContent = text;
 }
 function paint() {
   viewSeg.hidden = scope === 'dashboard' || scope === 'factory';
@@ -1517,6 +1530,26 @@ defaultScopeBox.addEventListener('change', async () => {
     status.textContent = 'Could not save the default flow. Try again.';
   } finally { saving = false; defaultScopeBox.disabled = false; }
 });
+recommendedTimeoutBox.addEventListener('change', async () => {
+  const previous = lastState?.settings?.recommendedOptionTimeoutSeconds ?? ${DEFAULT_SETTINGS.recommendedOptionTimeoutSeconds};
+  if (!recommendedTimeoutBox.checkValidity()) {
+    status.textContent = recommendedTimeoutBox.validationMessage;
+    recommendedTimeoutBox.value = previous;
+    return;
+  }
+  recommendedTimeoutBox.disabled = true;
+  status.textContent = 'Saving…';
+  try {
+    const saved = await postSettings({ recommendedOptionTimeoutSeconds: recommendedTimeoutBox.valueAsNumber });
+    if (lastState?.settings) lastState.settings.recommendedOptionTimeoutSeconds = saved.recommendedOptionTimeoutSeconds;
+    recommendedTimeoutBox.value = saved.recommendedOptionTimeoutSeconds;
+    status.textContent = 'Saved. Applies to new plan approval prompts.';
+    last = '';
+  } catch (e) {
+    recommendedTimeoutBox.value = previous;
+    status.textContent = 'Could not save the recommended option timeout. Try again.';
+  } finally { recommendedTimeoutBox.disabled = false; }
+});
 let last = '';
 async function tick() {
   try {
@@ -1529,6 +1562,7 @@ async function tick() {
         supervisorModeBox.value = lastState.supervisor?.mode || 'suggest';
         supervisorModeBox.disabled = !lastState.supervisor;
       }
+      recommendedDeadline = lastState.recommendedOptionDeadline;
       const initializeView = !viewInitialized && !!lastState.settings;
       if (lastState.settings) {
         autoBox.checked = !!lastState.settings.autoMissionFlow;
@@ -1536,6 +1570,10 @@ async function tick() {
         if (!saving) decisionTimeoutBox.value = lastState.settings.decisionTimeoutSeconds || 60;
         if (!saving) defaultViewBox.value = lastState.settings.defaultView || 'list';
         if (!saving) defaultScopeBox.value = lastState.settings.defaultScope || 'mission';
+        if (initializeView || (!recommendedTimeoutBox.disabled && document.activeElement !== recommendedTimeoutBox)) {
+          recommendedTimeoutBox.value = lastState.settings.recommendedOptionTimeoutSeconds ?? ${DEFAULT_SETTINGS.recommendedOptionTimeoutSeconds};
+          recommendedTimeoutBox.disabled = false;
+        }
         if (initializeView) {
           setView(defaultViewBox.value);
           setScope(defaultScopeBox.value);

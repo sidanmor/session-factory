@@ -8,16 +8,22 @@ import { dirname, join } from "node:path";
 
 export const VIEWS = Object.freeze(["list", "graph", "timeline"]);
 export const SCOPES = Object.freeze(["mission", "session", "factory", "dashboard"]);
+export const MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS = Math.floor(0x7fffffff / 1000);
 export const DEFAULT_SETTINGS = Object.freeze({
     autoMissionFlow: true,
     autoAnswerRecommendedChoices: true,
     decisionTimeoutSeconds: 60,
+    recommendedOptionTimeoutSeconds: 60,
     defaultView: "list",
     defaultScope: "mission",
 });
 
 export function isValidDecisionTimeoutSeconds(value) {
     return Number.isInteger(value) && value >= 1 && value <= 86400;
+}
+
+export function isRecommendedOptionTimeout(value) {
+    return Number.isInteger(value) && value >= 0 && value <= MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS;
 }
 
 export function settingsFilePath(copilotHome = process.env.COPILOT_HOME || join(homedir(), ".copilot")) {
@@ -36,6 +42,9 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     if (raw && VIEWS.includes(raw.defaultView)) out.defaultView = raw.defaultView;
     else if (raw && VIEWS.includes(raw.view)) out.defaultView = raw.view;
     if (raw && SCOPES.includes(raw.defaultScope)) out.defaultScope = raw.defaultScope;
+    if (raw && isRecommendedOptionTimeout(raw.recommendedOptionTimeoutSeconds)) {
+        out.recommendedOptionTimeoutSeconds = raw.recommendedOptionTimeoutSeconds;
+    }
     return out;
 }
 
