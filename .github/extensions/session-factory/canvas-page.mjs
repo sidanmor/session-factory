@@ -979,7 +979,7 @@ function openConfigurationEditor(configuration = null, stageCatalog = [], source
       ' /> Make this the repository default</span></label>'
     : '';
   openModal(editing ? 'Edit configuration' : 'New session configuration',
-    '<p class="muted">Choose the stages for this workflow; they run in the order shown. Prerequisites must also be selected, failed validations follow the retry arrows, and production deployment waits for your approval.' +
+    '<p class="muted">Stages run in the order shown. Select their prerequisites too. Failures follow the indicated retry routes, or pause the run when no retry is configured. Only stages marked as manual gates require approval in Session Factory.' +
     (repository ? ' Need a step this list lacks, such as an extra dev or test environment? Add it from Custom stages.' : '') + '</p>' +
     '<label class="setting">Configuration name<input class="txt" id="config-name" maxlength="60" value="' + esc(editing?.name || (configuration?.builtIn ? 'Copy of ' + configuration.name : 'New workflow')) + '" /></label>' +
     scopeField + defaultField +

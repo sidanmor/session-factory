@@ -290,7 +290,7 @@ export function configuredStagePrompt(run, stage, { prefix = "[Session Factory r
         `Stage ID: ${stage.id}`,
         `Attempt ID: ${stage.attemptId}`,
         `Stage: ${snapshot.title}`,
-        `Instructions: ${snapshot.instructions}`,
+        `Instructions:\n${snapshot.instructions}`,
         `Completion criterion: ${snapshot.completionCriterion}`,
     ];
     if (retry?.targetStageId === stage.id) {
@@ -313,7 +313,8 @@ export function configuredStagePrompt(run, stage, { prefix = "[Session Factory r
     }
     if (question) {
         lines.push(
-            `This stage needs input from the user. Unless the conversation already answers it, ask the user with the ask_user tool before doing anything else: "${question}"`,
+            `This stage needs the following input: "${question}"`,
+            "Reuse answers already established in the conversation if they still apply. Before carrying out the stage, use the ask_user tool to ask only for the details still missing.",
             "Use their answer to carry out this stage. Do not invent the answer, and do not fail the stage only because the input was missing.",
         );
     }

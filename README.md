@@ -106,16 +106,22 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   their ordered flow graph. The catalog contains Feature plan, Plan review, Implementation and fix,
   Implementation review, Build & automated checks, Test env deployment, Test env validation,
   Prod env deployment, and Prod env validation. Prerequisites must be selected, but the test env
-  stages are optional: production deployment only requires Implementation and fix, and it doesn't
-  wait for an approval. Saved flows that still list the removed Production approval stage skip it;
-  saved custom-stage configurations remain available in the legacy editor. Starting one pins its
-  revision into this session's flow state; later edits to the saved
-  configuration affect future runs only. Session Factory sends one stage at a time through the
+  stages are optional: production deployment only requires Implementation and fix, with no
+  built-in Session Factory approval gate. Required approvals in the release workflow still apply.
+  Saved flows that still list the removed Production approval stage skip it;
+  saved custom-stage configurations remain available in the legacy editor. New runs from catalog
+  configurations use the current built-in instructions; custom instructions are preserved.
+  Starting a run pins its stage definitions; later changes to the catalog or saved configuration
+  affect future runs only. Session Factory sends one stage at a time through the
   joined session and advances only after `mission_flow_complete_configured_stage` receives the
   matching stage/attempt IDs and evidence. When a run starts, the agent first shows the whole flow
   in chat. Stages that need your input ask for it in chat with `ask_user` instead of guessing:
   Feature plan asks what feature to build, and the test and production deployment stages ask which
-  environment and deployment workflow to use. A failed stage with a retry route returns to its
+  target and authorized deployment workflow to use. The agent asks only for details that aren't
+  already established. Each built-in stage specifies what to do, what evidence counts as
+  completion, and what to leave to another stage. Reviews route blocking findings back for
+  correction, required checks must pass on the change being advanced, and deployment and
+  validation record the exact target and version. A failed stage with a retry route returns to its
   configured earlier stage: Plan review → Feature plan; Implementation review, Build & automated
   checks, Test env validation, Prod env deployment, and Prod env validation → Implementation and
   fix. The flow then reruns the stages after the fix. After a production failure, *Record rollback*

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
-import { buildCatalogStages, isRemovedStageId, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
+import { buildCatalogStages, getCatalogStage, isRemovedStageId, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
 
 const MAX_CONFIGURATIONS = 50;
 const MAX_STAGES = 30;
@@ -310,11 +310,24 @@ function stagesInUse(repoConfig, stageId) {
     return repoConfig.configurations.filter((config) => Array.isArray(config.stageIds) && config.stageIds.includes(stageId));
 }
 
+function resolvePersonalConfiguration(config) {
+    const personal = { ...config, scope: "personal" };
+    if (!Array.isArray(config?.stageIds) || !Array.isArray(config.stages)) return personal;
+    const selected = new Set(config.stageIds);
+    personal.stages = config.stages.map((stage) => {
+        const current = selected.has(stage.id) && getCatalogStage(stage.id);
+        if (!current) return stage;
+        const { summary, instructions, completionCriterion, userInput } = current;
+        return { ...stage, summary, instructions, completionCriterion, userInput };
+    });
+    return personal;
+}
+
 // ---- Combined view used by the canvas ----
 
 export async function listConfigurationSources({ repoRoot = null, personalFile = configurationsFilePath(), username = null } = {}) {
     const builtIn = builtInDefaultConfiguration();
-    const personal = (await loadConfigurations(personalFile)).map((config) => ({ ...config, scope: "personal" }));
+    const personal = (await loadConfigurations(personalFile)).map(resolvePersonalConfiguration);
     if (!repoRoot) {
         return {
             repository: null,

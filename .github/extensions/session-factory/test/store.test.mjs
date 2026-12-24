@@ -643,18 +643,30 @@ test("stage prompts show the flow at the start and ask the user for stage input"
     assert.match(prompt, /8\. Prod env deployment \(on failure returns to Implementation and fix\)/);
     assert.match(prompt, /9\. Prod env validation \(on failure returns to Implementation and fix\)/);
     assert.doesNotMatch(prompt, /Production approval|waits for user approval/);
-    assert.match(prompt, /ask_user tool before doing anything else: "What feature should I build\?/);
+    assert.match(prompt, /This stage needs the following input: "What feature should I build\?/);
+    assert.match(prompt, /use the ask_user tool to ask only for the details still missing/);
     assert.match(prompt, /Run mission: Release feature/);
 
     state = catalogRunAt("plan-review");
     stage = state.run.stages.find((item) => item.id === "plan-review");
     prompt = configuredStagePrompt(state.run, stage);
     assert.doesNotMatch(prompt, /show the user the whole flow/);
-    assert.doesNotMatch(prompt, /This stage needs input from the user/);
+    assert.doesNotMatch(prompt, /This stage needs the following input/);
 
     const legacy = { ...state.run.stages.find((item) => item.id === "feature-plan") };
     delete legacy.userInput;
     assert.match(stageUserInput(legacy), /What feature should I build/);
+});
+
+test("configured prompts carry the full built-in instructions and criterion for every dispatched stage", () => {
+    for (const { id, instructions, completionCriterion, userInput } of STAGE_CATALOG) {
+        const state = prepareConfiguredStage(catalogRunAt(id), `${id}-attempt`);
+        const stage = state.run.stages.find((item) => item.id === id);
+        const prompt = configuredStagePrompt(state.run, stage);
+        assert.ok(prompt.includes(`Instructions:\n${instructions}\nCompletion criterion: ${completionCriterion}`), id);
+        assert.equal(prompt.includes("This stage needs the following input:"), Boolean(userInput), id);
+        if (userInput) assert.ok(prompt.includes(`"${userInput}"`), id);
+    }
 });
 
 test("repository custom stages keep their retry route and question in a pinned run", () => {
@@ -820,6 +832,7 @@ test("live run edits preserve stable IDs and completed stage evidence", () => {
     assert.equal(edited.run.currentStageId, "implement");
     assert.equal(edited.run.stages[1].title, "Build feature");
     assert.equal(edited.run.stages[1].dispatchSnapshot.title, "Implement");
+    assert.ok(configuredStagePrompt(edited.run, edited.run.stages[1]).includes(`Instructions:\n${config.stages[1].instructions}`));
     assert.equal(edited.run.stages[0].status, "done");
     assert.equal(edited.run.stages[0].evidence, "Inspected existing behavior.");
     assert.equal(edited.run.stages[1].status, "active");

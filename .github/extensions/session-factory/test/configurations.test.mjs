@@ -109,6 +109,37 @@ test("catalog configurations save selected stages in order and reject missing pr
     }
 });
 
+test("new runs from personal catalog selections use current built-in guidance without rewriting saved text", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "session-factory-config-"));
+    try {
+        const personalFile = join(dir, "configurations.json");
+        const builtIn = {
+            id: "feature-plan", title: "Feature plan", instructions: "Old directions.",
+            completionCriterion: "Old criterion.", userInput: "Old question?",
+        };
+        const custom = {
+            id: "local-check", title: "Local check", instructions: "Inspect the report.",
+            completionCriterion: "The report is current.",
+        };
+        const saved = [
+            { id: "catalog", stageIds: [builtIn.id, custom.id], stages: [builtIn, custom] },
+            { id: "legacy", stageIds: null, stages: [builtIn, custom] },
+        ];
+        await writeFile(personalFile, JSON.stringify(saved));
+
+        const current = listStageCatalog().find((stage) => stage.id === builtIn.id);
+        const config = await findConfiguration("catalog", { personalFile });
+        assert.equal(config.stages[0].instructions, current.instructions);
+        assert.equal(config.stages[0].completionCriterion, current.completionCriterion);
+        assert.equal(config.stages[0].userInput, current.userInput);
+        assert.deepEqual(config.stages[1], custom);
+        assert.deepEqual((await findConfiguration("legacy", { personalFile })).stages, [builtIn, custom]);
+        assert.deepEqual(await loadConfigurations(personalFile), saved);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 async function tempRepo() {
     const root = await mkdtemp(join(tmpdir(), "session-factory-repo-"));
     await mkdir(join(root, ".git"));
