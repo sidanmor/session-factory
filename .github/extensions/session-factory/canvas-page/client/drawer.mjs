@@ -42,6 +42,7 @@ function paintDrawerInfo() {
   if (st.prompt) kv.push(['Prompt', esc(st.prompt.text) + ' <span class="muted">' + esc(time(st.prompt.at)) + '</span>']);
   if (st.reply) kv.push(['Last reply', esc(st.reply.text) + ' <span class="muted">' + esc(time(st.reply.at)) + '</span>']);
   if (st.evidence) kv.push(['Evidence', esc(st.evidence)]);
+  if (st.verify || st.verification) kv.push(['Verification', verificationHtml(st.verify, st.verification, st.verifyTimeoutSeconds)]);
   if (st.priorEvidence?.length) kv.push(['Earlier evidence', st.priorEvidence.map((e) => esc(e.evidence) + ' <span class="muted">(was ' + esc(e.status) + ', replaced in revision ' + esc(e.revision) + ')</span>').join('<br>')]);
   if (st.note) kv.push(['Note', esc(st.note)]);
   if (st.signals?.length) kv.push(['Completion signals', st.signals.map((x) => esc(SIGNAL_LABELS[x.kind] || x.kind) + ' <code>' + esc(x.detail || '') + '</code> <span class="muted">' + esc(time(x.at)) + '</span>').join('<br>') +
@@ -141,6 +142,8 @@ function handleActivate(target) {
   const gotoScope = target.closest('[data-goto-scope]');
   if (gotoScope) { setScope(gotoScope.dataset.gotoScope); closeDrawer(); paint(); return true; }
   if (target.closest('[data-run-edit]')) { openRunEditor(); return true; }
+  const verifyApproveButton = target.closest('[data-verify-approve]');
+  if (verifyApproveButton) { approveVerify(verifyApproveButton.dataset.verifyApprove); return true; }
   const runActionButton = target.closest('[data-run-action]');
   if (runActionButton) { runAction(runActionButton.dataset.runAction); return true; }
   if (target.closest('[data-run-save]')) { runAction('save-as-configuration'); return true; }

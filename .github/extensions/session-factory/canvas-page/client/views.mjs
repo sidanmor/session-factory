@@ -58,8 +58,40 @@ function looksDoneChip(st) {
   return '<button class="btn chip-done" data-ask="verify" data-ask-step="' + st.number + '" data-signal-key="' + esc(signalKey(st)) +
     '" title="Signals: ' + esc(signalSummary(st)) + '. Asks Copilot to verify; the step is not marked done automatically.">✓ Looks done — confirm?</button>';
 }
+function verificationSummary(v) {
+  if (!v) return '';
+  if (v.skipped === 'awaiting-approval') return 'not run — awaiting approval';
+  if (v.skipped === 'no-working-directory') return 'not run — no working directory';
+  const status = v.timedOut ? 'timed out' : v.exitCode === null || v.exitCode === undefined ? 'failed to run' : 'exit ' + v.exitCode;
+  return (v.ok ? '✓ passed' : '✗ failed') + ' · ' + status + ' · ' + ((Number(v.durationMs) || 0) / 1000).toFixed(1) + 's';
+}
+function verificationClass(v) { return v.ok ? 'ok' : v.skipped ? 'skip' : 'fail'; }
+// Extension-run verify command and its latest result (exit code, output tail).
+function verificationHtml(command, v, timeoutSeconds) {
+  const stale = v && command && v.command !== command;
+  return (command ? '<code>' + esc(command) + '</code> <span class="muted">timeout ' + Number(timeoutSeconds || 120) + 's</span>' : '') +
+    (v && !stale
+      ? '<div class="verify ' + verificationClass(v) + '">' + esc(verificationSummary(v)) +
+        (v.at ? ' <span class="muted">' + esc(time(v.at)) + '</span>' : '') + '</div>' +
+        (v.output ? '<pre class="verify-out">' + esc(v.output) + '</pre>' : '')
+      : '<div class="muted">Not run yet. Session Factory runs it when this is marked done.</div>');
+}
+// Verify command, latest result and any pending repository approval on a configured stage node.
+function stageVerifyHtml(stage) {
+  if (stage.status === 'skipped') return stage.verify ? '<div class="detail muted">Verify not run: stage skipped.</div>' : '';
+  const v = stage.verification && stage.verification.command === stage.verify ? stage.verification : null;
+  return (stage.verify ? '<div class="detail">Verify: <code>' + esc(stage.verify) + '</code>' +
+      (stage.verifyTimeoutSeconds ? ' <span class="muted">timeout ' + Number(stage.verifyTimeoutSeconds) + 's</span>' : '') +
+      (v ? ' · <span class="verify ' + verificationClass(v) + '">' + esc(verificationSummary(v)) + '</span>' : '') + '</div>' +
+      (v && !v.ok && !v.skipped && v.output ? '<pre class="verify-out">' + esc(v.output) + '</pre>' : '') : '') +
+    (stage.verifyApproval === 'required'
+      ? '<div class="detail verify skip">From <code>' + esc(stage.verifyApprovalSource) + '</code>: runs only after you approve <code>' + esc(stage.verifyApprovalCommand) + '</code>. ' +
+        '<button class="btn" data-verify-approve="' + esc(stage.id) + '">Approve verify command</button></div>'
+      : stage.verifyApproval === 'approved' ? '<div class="detail muted">Repository verify command approved.</div>' : '');
+}
 function stepDetail(st) {
   return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +
+    (st.verification ? '<div class="detail verify ' + verificationClass(st.verification) + '">Verify: ' + esc(verificationSummary(st.verification)) + '</div>' : '') +
     (st.note ? '<div class="detail">Note: ' + esc(st.note) + '</div>' : '') + stepMeta(st) +
     subStepList(st) + (st.children || []).map(childLine).join('');
 }
@@ -172,6 +204,7 @@ function configuredGraph(stages, currentStageId = null, retryHistory = []) {
       (stage.status === 'done' && stage.evidence ? '<div class="evidence ok">✓ ' + esc(stage.evidence) + '</div>' : '') +
       (stage.status === 'skipped' && stage.skipReason ? '<div class="evidence">Skipped: ' + esc(stage.skipReason) + '</div>' : '') +
       (stage.status !== 'done' && stage.lastFailure ? '<div class="evidence fail">Last failure: ' + esc(stage.lastFailure.evidence) + '</div>' : '') +
+      stageVerifyHtml(stage) +
       '</div>';
   };
   let reached = true;

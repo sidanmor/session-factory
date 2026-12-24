@@ -5,13 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
     MissionFlowError,
+    bindParallelBranch,
     completeConfiguredStage,
     configuredStagePrompt,
     configuredStageVerifySpec,
     confirmConfiguredDispatch,
     editConfiguredRun,
+    parallelBranches,
+    prepareConfiguredStage,
     recordConfiguredStageVerification,
     recordStepVerification,
+    reportParallelBranch,
     setPlan,
     startConfiguredRun,
     stepVerifySpec,
@@ -283,4 +287,76 @@ test("verifyTimeoutSeconds defaults to 120, accepts 1..900 and is pinned with th
     assert.equal(state.run.stages[0].dispatchSnapshot.verifyTimeoutSeconds, 600);
     assert.equal(configuredStageVerifySpec(state, { stageId: "build", attemptId: "a1" }).timeoutSeconds, 600);
     assert.match(configuredStagePrompt(state.run, state.run.stages[0]), /timeout 600s/);
+});
+
+test("verify belongs to the parent step: sub-step updates never run it, and estimates and sub-steps are kept", () => {
+    let state = setPlan(null, { mission: "Ship", steps: [
+        { title: "Test", verify: "npm test", verifyTimeoutSeconds: 45, estimateMinutes: 10, subSteps: ["Unit", "E2E"] },
+    ] });
+    assert.deepEqual(state.steps[0].subSteps.map((s) => s.title), ["Unit", "E2E"]);
+    assert.equal(state.steps[0].estimateMinutes, 10);
+    assert.deepEqual(stepVerifySpec(state, { step: 1, status: "done" }), { command: "npm test", timeoutSeconds: 45, source: null });
+    assert.equal(stepVerifySpec(state, { step: 1, subStep: 1, status: "done" }), null);
+    state = updateStep(state, { step: 1, subStep: 1, status: "done", evidence: "unit green" });
+    assert.equal(state.steps[0].subSteps[0].status, "done");
+    assert.equal(state.steps[0].verification, undefined);
+    assert.throws(() => updateStep(state, { step: 1, subStep: 2, status: "active", verify: "npm run e2e" }), /belong to a step, not a sub-step/);
+    assert.throws(() => updateStep(state, { step: 1, status: "done", evidence: "x" }), /must run it/);
+    assert.equal(recordStepVerification(state, { step: 1, subStep: 2 }, fail("npm test")), state);
+
+    state = setPlan(state, { mission: "Ship", steps: ["Test"] });
+    assert.equal(state.steps[0].verify, "npm test", "a plain title keeps verify, estimate and sub-steps");
+    assert.equal(state.steps[0].estimateMinutes, 10);
+    assert.equal(state.steps[0].subSteps.length, 2);
+    state = setPlan(state, { mission: "Ship", steps: [{ title: "Test", verify: "", estimateMinutes: null }] });
+    assert.equal(state.steps[0].verify, undefined);
+    assert.equal(state.steps[0].verifyTimeoutSeconds, 45, "verifyTimeoutSeconds is only changed when supplied");
+    assert.equal(state.steps[0].estimateMinutes, undefined);
+});
+
+test("condition-skipped stages never run or keep a verify result", () => {
+    const stage = { id: "smoke", title: "Smoke", instructions: "Smoke", completionCriterion: "Healthy",
+        verify: "npm run smoke", when: { type: "env", name: "RUN_SMOKE" } };
+    let state = startConfiguredRun(null, { id: "c", name: "Flow", stages: [stage, { ...stage, id: "next", title: "Next", when: undefined }] },
+        { runId: "run", attemptId: "one" });
+    state.run.stages[0].verification = fail("npm run smoke");
+    state = prepareConfiguredStage(state, "one", undefined, new Map([["smoke", "RUN_SMOKE is not set."]]));
+    const skipped = state.run.stages[0];
+    assert.equal(skipped.status, "skipped");
+    assert.equal(skipped.verification, undefined);
+    assert.equal(configuredStageVerifySpec(state, { stageId: "smoke", attemptId: "one" }), null);
+    assert.throws(() => completeConfiguredStage(state, { stageId: "smoke", attemptId: "one", evidence: "x", verification: pass("npm run smoke") }),
+        /does not match the active stage attempt/);
+    assert.equal(state.run.currentStageId, "next");
+});
+
+test("each parallel branch runs its own pinned verify; a failing verify fails only that branch", () => {
+    const branch = (id, fields = {}) => ({ id, title: id.toUpperCase(), instructions: `Run ${id}.`, completionCriterion: `${id} passes.`,
+        parallelGroup: "checks", ...fields });
+    let state = startConfiguredRun(null, { id: "c", name: "Flow", stages: [
+        branch("a", { verify: "npm run a", verifyTimeoutSeconds: 30 }), branch("b", { verify: "npm run b" }),
+        { id: "join", title: "Join", instructions: "Join.", completionCriterion: "Joined." },
+    ] }, { runId: "run", attemptId: "first" });
+    const prompts = parallelBranches(state.run).map((s) => configuredStagePrompt(state.run, s, { parentSessionId: "parent" }));
+    assert.match(prompts[0], /Verify command: `npm run a` \(timeout 30s\).*this branch session's working directory.*branch failure/);
+    state = bindParallelBranch(state, "first", "child-a");
+    state = bindParallelBranch(state, "first:1", "child-b");
+    assert.deepEqual(configuredStageVerifySpec(state, { stageId: "a", attemptId: "first" }, "child-a"),
+        { command: "npm run a", timeoutSeconds: 30, source: null });
+    assert.equal(configuredStageVerifySpec(state, { stageId: "a", attemptId: "first" }, "child-b"), null, "a branch never runs a sibling's command");
+    assert.equal(configuredStageVerifySpec(state, { stageId: "a", attemptId: "first" }), null);
+
+    const report = (stageId, attemptId) => ({ stageId, attemptId, outcome: "completed", evidence: `${stageId} done` });
+    assert.throws(() => reportParallelBranch(state, report("a", "first"), "child-a"), /must run it/);
+    state = reportParallelBranch(state, { ...report("a", "first"), verification: fail("npm run a") }, "child-a");
+    const a = state.run.stages[0];
+    assert.equal(a.status, "blocked");
+    assert.match(a.lastFailure.evidence, /^Verify failed: Verify `npm run a` exited 1/);
+    assert.equal(a.verification.exitCode, 1);
+    state = reportParallelBranch(state, { ...report("b", "first:1"), verification: pass("npm run b") }, "child-b");
+    const b = state.run.stages[1];
+    assert.equal(b.status, "done");
+    assert.equal(b.attemptHistory.at(-1).verification.command, "npm run b");
+    assert.equal(b.attemptHistory.at(-1).childSessionId, "child-b");
+    assert.equal(state.run.status, "paused", "the failed branch pauses the run once its sibling reports");
 });

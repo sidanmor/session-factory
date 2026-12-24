@@ -265,6 +265,7 @@ function openCustomStages(sources, editingStage = null) {
       (stage.requires?.length ? ' · requires: ' + stage.requires.map(titleOf).join(', ') : '') +
       (stage.retryTargetId ? ' · ↶ On failure: return to ' + titleOf(stage.retryTargetId) : '') +
       (stage.manualApproval ? ' · approval gate' : '') +
+      (stage.verify ? ' · verify: <code>' + esc(stage.verify) + '</code>' + (stage.verifyTimeoutSeconds ? ' (' + Number(stage.verifyTimeoutSeconds) + 's)' : '') : '') +
       (stage.userInput ? ' · asks you: ' + esc(stage.userInput) : '') + '</div>' +
       (stage.when ? '<div class="detail">Run when: ' + esc(conditionLabel(stage.when)) + '</div>' : '') + '</div>').join('')
       : '<div class="empty"><p class="muted" style="margin:0">No custom stages yet. Add one below.</p></div>') +
@@ -273,6 +274,8 @@ function openCustomStages(sources, editingStage = null) {
     '<label class="setting">Summary (optional)<input class="txt" id="stage-summary" maxlength="200" value="' + esc(editingStage?.summary || '') + '" placeholder="Deploy the reviewed change to dev." /></label>' +
     '<label class="setting">Instructions for the agent<textarea class="txt" id="stage-instructions" rows="3" maxlength="4000" placeholder="Deploy the reviewed change to the dev environment.">' + esc(editingStage?.instructions || '') + '</textarea></label>' +
     '<label class="setting">Done when<textarea class="txt" id="stage-criterion" rows="2" maxlength="1000" placeholder="The dev deployment is healthy and its version is recorded.">' + esc(editingStage?.completionCriterion || '') + '</textarea></label>' +
+    '<label class="setting">Verify command (optional; Session Factory runs it in the session working directory when the stage is reported done and rejects completion on a non-zero exit)<input class="txt" id="stage-verify" maxlength="500" value="' + esc(editingStage?.verify || '') + '" placeholder="npm test" /></label>' +
+    '<label class="setting">Verify timeout in seconds (optional, 1–900; default 120)<input class="txt" id="stage-verify-timeout" type="number" min="1" max="900" step="1" value="' + esc(editingStage?.verifyTimeoutSeconds || '') + '" placeholder="120" /></label>' +
     '<label class="setting">Parallel group (optional)<input class="txt" id="stage-parallel-group" maxlength="80" placeholder="e.g. checks" value="' + esc(editingStage?.parallelGroup || '') + '"></label>' +
     '<label class="setting">Place after<select id="stage-after">' + options(editingStage ? editingStage.after : 'automated-checks', 'At the start') + '</select></label>' +
     '<fieldset class="setting"><legend>Requires (must also be selected, and come earlier)</legend><div class="catalog-picker" id="stage-requires">' +
@@ -348,6 +351,8 @@ function openCustomStages(sources, editingStage = null) {
             summary: document.getElementById('stage-summary').value,
             instructions: document.getElementById('stage-instructions').value,
             completionCriterion: document.getElementById('stage-criterion').value,
+            verify: document.getElementById('stage-verify').value,
+            verifyTimeoutSeconds: document.getElementById('stage-verify-timeout').value ? Number(document.getElementById('stage-verify-timeout').value) : null,
             parallelGroup: document.getElementById('stage-parallel-group').value.trim(),
             after: document.getElementById('stage-after').value || null,
             requires: [...document.querySelectorAll('[data-stage-require]:checked')].map((input) => input.value),
@@ -370,8 +375,9 @@ async function openRunEditor() {
       '<label class="setting">Ordered stages JSON<textarea class="txt json" id="run-stages" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="run-edit-save">Apply flow revision</button><span class="msg" id="run-edit-msg" aria-live="polite"></span></div></div>');
     document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion,
-      summary, requires, retryTargetId, manualApproval, userInput, when, parallelGroup }) => ({
+      summary, requires, retryTargetId, manualApproval, userInput, when, parallelGroup, verify, verifyTimeoutSeconds }) => ({
       id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput, when, parallelGroup,
+      ...(verify ? { verify } : {}), ...(verifyTimeoutSeconds ? { verifyTimeoutSeconds } : {}),
     })), null, 2);
     document.getElementById('run-edit-save').addEventListener('click', async () => {
       const message = document.getElementById('run-edit-msg');
@@ -528,5 +534,23 @@ async function runAction(action) {
   } catch (err) {
     openModal('Configured run', '<p class="msg err">' + esc(err.message) + '</p>');
   }
+}
+// One-time approval of a verify command defined in a repository file.
+function approveVerify(stageId) {
+  const stage = (lastState?.run?.stages || []).find((item) => item.id === stageId);
+  if (!stage) return;
+  openModal('Approve verify command',
+    '<p>Session Factory will run this command from <code>' + esc(stage.verifyApprovalSource) + '</code> in the session' + "'" + 's working directory (a parallel branch uses its own worktree) whenever the stage is reported done, with your permissions:</p>' +
+    '<pre class="verify-out">' + esc(stage.verifyApprovalCommand) + '</pre>' +
+    '<p class="muted">Approval is remembered for this exact command and file. If the command changes, it needs approval again.</p>' +
+    '<div class="controls"><div class="line"><button class="btn primary" id="verify-approve-save">Approve</button><span class="msg" id="verify-approve-msg" aria-live="polite"></span></div></div>');
+  document.getElementById('verify-approve-save').addEventListener('click', async () => {
+    try {
+      const result = await api('./run', { method: 'POST', body: JSON.stringify({ action: 'approve-verify', stageId }) });
+      lastState = { ...result, settings: lastState?.settings }; last = ''; paint(); closeModal();
+    } catch (err) {
+      const m = document.getElementById('verify-approve-msg'); m.textContent = err.message; m.className = 'msg err';
+    }
+  });
 }
 `;

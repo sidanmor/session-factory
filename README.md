@@ -93,6 +93,20 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   - **Agent-supplied commands** (from `mission_flow_set_plan`, `mission_flow_update_step`, live run
     edits, or approved edit suggestions) run in the agent's own session context without extra
     approval.
+  - **Sub-steps and estimates.** `verify` belongs to the parent step and combines with `subSteps`
+    and `estimateMinutes` in the same step object. Marking a sub-step `done` never runs it; passing
+    `verify` or `verifyTimeoutSeconds` together with `subStep` is rejected.
+  - **Conditional and parallel stages.** A stage skipped by its `when` condition never runs its
+    verify command and keeps no result. Each parallel branch runs its own pinned command when it
+    reports `completed`, in that branch session's working directory (the `cwd` recorded in its
+    session `workspace.yaml`, never the parent's). The repository-approval rule still applies. A
+    branch cannot be told that its report was rejected, so a failing verify fails that branch,
+    with the verify result as evidence, and follows the usual branch-failure route.
+  - **Saved state.** Schema validation checks `verify`, `verifyTimeoutSeconds`, `verifySource`
+    and recorded results on steps, stages, dispatch snapshots, pinned stages and attempt history,
+    and drops malformed values. A malformed repository source drops the command itself, so it can
+    never skip approval. `verify-approvals.json` entries count only if their hash matches their
+    exact command and source file.
 - **Per-turn guidance.** The `onUserPromptSubmitted` hook records a ≤120-character prompt excerpt
   in the activity trail and, while a mission exists, injects a short `additionalContext` reminder
   (mission, progress, active step, blocker, previous-turn outcome) that points to the skill.

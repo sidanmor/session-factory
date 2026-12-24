@@ -128,6 +128,10 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .wf-node .evidence { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
   .wf-node .evidence.fail { color: var(--blocked); }
   .wf-node .evidence.ok { color: var(--muted); }
+  .verify.ok { color: var(--ok); }
+  .verify.fail { color: var(--blocked); }
+  .verify.skip { color: var(--warn); }
+  .verify-out { margin: 4px 0 0; padding: 6px 8px; max-height: 180px; overflow: auto; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border-radius: 6px; }
   .wf-edge { height: 20px; border-left: 2px solid var(--border); position: relative; }
   .wf-edge::after { content: ""; position: absolute; bottom: -1px; left: -5px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 6px solid var(--border); }
   .wf-edge.done { border-left-color: var(--ok); } .wf-edge.done::after { border-top-color: var(--ok); }

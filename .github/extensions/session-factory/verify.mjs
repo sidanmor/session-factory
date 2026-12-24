@@ -5,25 +5,28 @@
 // then, and when no working directory is known, they are recorded as not run.
 
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
+import {
+    DEFAULT_VERIFY_TIMEOUT_SECONDS,
+    MAX_VERIFY_APPROVALS,
+    MAX_VERIFY_COMMAND_CHARS,
+    MAX_VERIFY_OUTPUT_CHARS,
+    MAX_VERIFY_TIMEOUT_SECONDS,
+    VERIFY_SKIPPED,
+    validateVerifyApprovals,
+    verifyApprovalKey,
+} from "./schema.mjs";
 
-export const MAX_VERIFY_COMMAND_CHARS = 500;
-export const DEFAULT_VERIFY_TIMEOUT_SECONDS = 120;
-export const MAX_VERIFY_TIMEOUT_SECONDS = 900;
+// The limits, skip reasons and approval key live with the state schema.
+export {
+    DEFAULT_VERIFY_TIMEOUT_SECONDS, MAX_VERIFY_COMMAND_CHARS, MAX_VERIFY_OUTPUT_CHARS,
+    MAX_VERIFY_TIMEOUT_SECONDS, VERIFY_SKIPPED, verifyApprovalKey,
+};
 export const DEFAULT_VERIFY_TIMEOUT_MS = DEFAULT_VERIFY_TIMEOUT_SECONDS * 1000;
-export const MAX_VERIFY_OUTPUT_CHARS = 2000;
 const MAX_VERIFY_OUTPUT_LINES = 20;
 const MAX_BUFFERED_CHARS = 64_000;
-const MAX_APPROVALS = 500;
-
-/** Why a verify command was recorded without running. */
-export const VERIFY_SKIPPED = Object.freeze({
-    awaitingApproval: "awaiting-approval",
-    noWorkingDirectory: "no-working-directory",
-});
 
 /** Trimmed single-line command, or "" when absent. Throws on overlong input. */
 export function normalizeVerifyCommand(value) {
@@ -59,19 +62,17 @@ export function verifyApprovalsFilePath(settingsFile = settingsFilePath()) {
     return join(dirname(settingsFile), "verify-approvals.json");
 }
 
-/** Approval key: the exact command and the absolute file it came from. */
-export function verifyApprovalKey(command, source) {
-    return createHash("sha256").update(`${source}\n${command}`).digest("hex");
-}
-
+// Only schema-valid entries whose key matches their command and source count.
 export async function loadVerifyApprovals(file = verifyApprovalsFilePath()) {
+    let raw;
     try {
-        const parsed = JSON.parse(await readFile(file, "utf-8"));
-        return Array.isArray(parsed?.approvals) ? parsed.approvals : [];
+        raw = JSON.parse(await readFile(file, "utf-8"));
     } catch (err) {
         if (err?.code === "ENOENT") return [];
+        if (err instanceof SyntaxError) return [];
         throw err;
     }
+    return validateVerifyApprovals(raw).approvals;
 }
 
 export async function isVerifyApproved(command, source, file = verifyApprovalsFilePath()) {
@@ -84,7 +85,7 @@ export async function approveVerifyCommand(command, source, file = verifyApprova
     const key = verifyApprovalKey(command, source);
     const approvals = (await loadVerifyApprovals(file)).filter((entry) => entry?.key !== key);
     approvals.push({ key, command, source, approvedAt: now });
-    if (approvals.length > MAX_APPROVALS) approvals.splice(0, approvals.length - MAX_APPROVALS);
+    if (approvals.length > MAX_VERIFY_APPROVALS) approvals.splice(0, approvals.length - MAX_VERIFY_APPROVALS);
     await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     await writeFile(tmp, `${JSON.stringify({ version: 1, approvals }, null, 2)}\n`, "utf-8");
