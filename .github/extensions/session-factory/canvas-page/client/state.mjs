@@ -38,6 +38,9 @@ let fetchingSession = false;
 let dashboard = null;
 let dashboardError = '';
 let dashboardAt = 0;
+let dashboardRequest = 0;
+let analyticsPending = false;
+const analyticsFilters = { repository: '', template: '' };
 let viewInitialized = false;
 let selected = null; // { mission: index|null, step }
 let lastFocus = null;
@@ -63,7 +66,9 @@ function paint() {
   if (scope === 'session') {
     root.innerHTML = sessionFlow ? renderSession(sessionFlow) : '<p class="muted">' + (sessionError || 'Loading full session flow…') + '</p>';
   } else if (scope === 'dashboard') {
-    root.innerHTML = dashboard ? renderDashboard(dashboard) : '<p class="muted">' + (dashboardError || 'Scanning sessions…') + '</p>';
+    const filterFocus = document.activeElement?.dataset.analyticsFilter;
+    root.innerHTML = dashboard ? renderDashboard(dashboard) : '<p class="muted">' + esc(dashboardError || 'Scanning sessions…') + '</p>';
+    if (filterFocus) root.querySelector('[data-analytics-filter="' + filterFocus + '"]')?.focus();
   } else if (scope === 'team') {
     root.innerHTML = renderTeam();
   } else if (scope === 'factory') {
@@ -90,21 +95,40 @@ async function refreshSession() {
     if (scope === 'session' && !sessionFlow) paint();
   } finally { fetchingSession = false; }
 }
-async function refreshDashboard(force = false) {
+async function refreshDashboard(force = false, filterChanged = false) {
   if (scope !== 'dashboard') return;
-  if (!force && Date.now() - dashboardAt < 15000) return;
+  if (!force && !filterChanged && (analyticsPending || Date.now() - dashboardAt < 15000)) return;
   dashboardAt = Date.now();
-  try {
-    const next = await api('./dashboard' + (force ? '?force=1' : ''));
+  const request = ++dashboardRequest;
+  const params = new URLSearchParams(Object.entries(analyticsFilters).filter(([, value]) => value));
+  if (force) params.set('force', '1');
+  if (filterChanged) {
+    analyticsPending = true;
     dashboardError = '';
-    const changed = !dashboard || JSON.stringify(next.sessions) !== JSON.stringify(dashboard.sessions);
+    paint();
+  }
+  try {
+    const next = await api('./dashboard' + (params.size ? '?' + params : ''));
+    if (request !== dashboardRequest) return;
+    const hadError = !!dashboardError;
+    dashboardError = '';
+    const changed = !dashboard || JSON.stringify(next.sessions) !== JSON.stringify(dashboard.sessions) ||
+      JSON.stringify(next.analytics) !== JSON.stringify(dashboard.analytics);
     dashboard = next;
-    if (!force && !changed) return;
+    if (!force && !changed && !analyticsPending && !hadError) return;
   } catch (e) {
+    if (request !== dashboardRequest) return;
     dashboardError = 'Could not scan sessions: ' + e.message;
   }
-  if (scope === 'dashboard' && !(force === false && hasSelectionIn(root))) paint();
+  analyticsPending = false;
+  if (scope === 'dashboard' && (force || filterChanged || !hasSelectionIn(root))) paint();
 }
+root.addEventListener('change', (e) => {
+  const key = e.target.dataset.analyticsFilter;
+  if (key !== 'repository' && key !== 'template') return;
+  analyticsFilters[key] = e.target.value;
+  refreshDashboard(false, true);
+});
 function hasSelectionIn(el) {
   const sel = window.getSelection();
   return !!sel && !sel.isCollapsed && el.contains(sel.anchorNode);

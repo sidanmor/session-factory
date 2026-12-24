@@ -3,7 +3,44 @@
 // one global scope in the browser, so they may reference each other's declarations.
 // Moved verbatim from canvas-page.mjs; the text is concatenated by renderPage() in order.
 
-export const DASHBOARD_SCRIPT = `function renderDashboard(d) {
+export const DASHBOARD_SCRIPT = `function renderAnalytics(a) {
+  const select = (label, key, choices) => {
+    const selected = analyticsFilters[key];
+    if (selected && !choices.some(([id]) => id === selected)) choices.push([selected, 'Unavailable']);
+    const options = choices.map(([id, name]) => '<option value="' + esc(id) + '"' +
+      (selected === id ? ' selected' : '') + '>' + esc(name) + '</option>').join('');
+    return '<label class="setting">' + label + '<select data-analytics-filter="' + key + '"><option value="">All</option>' + options + '</select></label>';
+  };
+  const rate = (ratio, count, total) => ratio === null ? 'Not available' :
+    Math.round(ratio * 100) + '% (' + count + '/' + total + ' missions)';
+  const list = (rows, describe, empty) => rows.length
+    ? '<ol class="activity">' + rows.map((row) => '<li>' + esc(row.title) + ' — ' + describe(row) + '</li>').join('') + '</ol>'
+    : '<p class="muted">' + empty + '</p>';
+  const average = (ms, count) => count ? esc(durationLabel(ms)) + ' (' + count + ' timed)' : 'Not available';
+  const delta = a.averageEstimateDeltaMs;
+  const comparison = delta === 0 ? 'matched estimate on average' :
+    esc(durationLabel(Math.abs(delta))) + (delta > 0 ? ' over' : ' under') + ' estimate on average';
+  return '<section class="summary" aria-labelledby="analytics-heading"><h2 id="analytics-heading">Analytics</h2>' +
+    '<div class="meta">' + select('Repository', 'repository', a.repositories.map((repo) => [repo, repo])) +
+    select('Mission template', 'template', a.templates.map((t) => [t.id, t.name])) + '</div>' +
+    '<div aria-live="polite">' + (dashboardError
+      ? '<p class="muted">' + esc(dashboardError) + '</p>'
+      : analyticsPending ? '<p class="muted">Updating analytics…</p>'
+      : '<div class="meta"><span>Average completed step: ' + average(a.averageStepDurationMs, a.timedSteps) +
+        '</span><span>Average completed sub-step: ' + average(a.averageSubStepDurationMs, a.timedSubSteps) +
+        '</span><span>Blocker rate: ' + rate(a.blockerRate, a.blocked, a.missions) +
+        '</span><span>Mission completion rate: ' + rate(a.completionRate, a.completed, a.missions) + '</span></div>' +
+        (a.estimatedSteps ? '<p class="detail">Actual vs. estimate: ' + comparison + ' (' +
+          a.overEstimate + '/' + a.estimatedSteps + ' timed steps over estimate)</p>' : '') +
+        '<h3>Most stalled or blocked step titles</h3>' +
+        list(a.problemSteps, (row) => row.stalled + ' stalled, ' + row.blocked + ' blocked', 'No recorded stalled or blocked steps.') +
+        '<h3>Configured-run retries by stage</h3>' +
+        (analyticsFilters.template ? '<p class="muted">Configured runs are not linked to mission templates.</p>'
+          : list(a.stageRetries, (row) => row.count + (row.count === 1 ? ' retry' : ' retries'), 'No recorded stage retries.'))) +
+    '</div></section>';
+}
+
+function renderDashboard(d) {
   // Parent links come from both sides: a parent's recorded children and a child's own parent.
   const byId = new Map(d.sessions.map((x) => [x.id, x]));
   const parentOf = new Map();
@@ -39,6 +76,7 @@ export const DASHBOARD_SCRIPT = `function renderDashboard(d) {
     '<div class="meta"><span>' + d.sessions.length + ' sessions with a mission flow</span>' +
     (stalled ? '<span>' + stalled + ' stalled</span>' : '') + (blocked ? '<span>' + blocked + ' blocked</span>' : '') +
     '<span>Scanned ' + esc(time(d.scannedAt)) + '</span></div>' +
+    (d.analytics ? renderAnalytics(d.analytics) : '') +
     '<div class="cards">' + (cards || '<p class="muted">No sessions have a mission flow yet.</p>') + '</div>';
 }
 

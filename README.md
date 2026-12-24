@@ -23,6 +23,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
 | `.github/extensions/session-factory/export.mjs` | Mission and session exports: Markdown, Mermaid, PR descriptions, status updates, and postmortems. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
+| `.github/extensions/session-factory/analytics.mjs` | Pure cross-session analytics over cached dashboard data. |
 | `.github/extensions/session-factory/team-dashboard.mjs` | Opt-in publishing and reading of Team summaries via GitHub. |
 | `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
 | `.github/extensions/session-factory/canvas-page.mjs` | Canvas page entry: `renderPage(token)` assembles the HTML from the `canvas-page/` modules below. |
@@ -347,6 +348,20 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   launching the registered `ghapp` handler directly), since the canvas iframe can't open custom
   URL schemes itself. Only sessions with a mission-flow file, or children this session recorded, can be opened. Most of the remaining
   delay is the app activating and loading the target session.
+- **Analytics.** Filter by repository (the local checkout's `origin`) and mission template without
+  rescanning or changing the session cards. Unknown attribution is included under **All**, but not
+  under a specific filter. Template attribution is recorded when a template is applied.
+  - **Duration and estimates:** average elapsed time is shown separately for completed steps and
+    sub-steps with valid timestamps, so nested work isn't counted twice in one average. Actual vs.
+    estimate compares only timed steps with an estimate.
+  - **Blocker and completion rates:** the share of current and archived missions with any recorded
+    blocker, and the share with all non-skipped top-level steps done. Drafts and missions without
+    non-skipped steps are excluded. Step and sub-step rankings count retained entries that stalled
+    or were blocked; older snapshots may not retain resolved incidents.
+  - **Configured-run retries:** attempts after the first, by stage ID, across current and retained
+    archived runs, including removed stages with retained attempts. A run present in both places
+    is counted once. Runs are independent of mission templates, so this metric is unavailable
+    with a mission-template filter.
 
 All canvas endpoints other than `/state` require the per-server token, and `/state` includes child-session
 summaries only when the token is sent.
