@@ -1,0 +1,217 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SchemaError, isNewerFile, migrateState, readSchemaVersion, validateState } from "../schema.mjs";
+import {
+    ReadOnlyStateError,
+    SCHEMA_VERSION,
+    STATE_VERSION,
+    isReadOnlyState,
+    loadState,
+    loadStateDetailed,
+    recordPrompt,
+    saveState,
+    setPlan,
+    summarize,
+    updateStep,
+} from "../store.mjs";
+
+const NOW = "2026-03-01T00:00:00.000Z";
+
+// A v1 file as written before pastMissions, run history arrays and archived
+// progress existed, including a configured-run stage without userInput.
+const legacyV1 = () => ({
+    version: 1,
+    mission: "Ship feature",
+    steps: [
+        { title: "Design", status: "done", evidence: "Approved", updatedAt: NOW },
+        { title: "Build", status: "active", updatedAt: NOW },
+    ],
+    blocker: null,
+    turn: { state: "idle", lastOutcome: "completed", planChangedThisTurn: false },
+    activity: [{ at: NOW, kind: "plan", text: "Plan set: 2 steps" }],
+    pastMissions: [{ mission: "Older", steps: [{ number: 1, title: "A", status: "done" }] }],
+    run: { id: "run-1", status: "running", stages: [{ id: "feature-plan", title: "Feature plan", status: "active" }] },
+    createdAt: NOW,
+    updatedAt: NOW,
+});
+
+async function withDir(fn) {
+    const dir = await mkdtemp(join(tmpdir(), "sf-schema-"));
+    try {
+        await fn(dir, join(dir, "mission-flow.json"));
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+}
+
+const write = (file, value) => writeFile(file, typeof value === "string" ? value : JSON.stringify(value), "utf-8");
+const read = async (file) => JSON.parse(await readFile(file, "utf-8"));
+
+// The load check used by Session Factory releases up to v0.8.0.
+const v080Accepts = (parsed) => parsed?.version === 1;
+
+test("readSchemaVersion prefers schemaVersion, falls back to version, and rejects unusable ones", () => {
+    assert.equal(readSchemaVersion({ steps: [] }), 0);
+    assert.equal(readSchemaVersion({ version: "1" }), 1);
+    assert.equal(readSchemaVersion({ version: 1, schemaVersion: 2 }), 2);
+    assert.equal(readSchemaVersion({ version: 1, schemaVersion: "x" }), null);
+    assert.equal(readSchemaVersion({ version: "abc" }), null);
+    assert.equal(readSchemaVersion({ version: -1 }), null);
+    assert.equal(readSchemaVersion([]), null);
+    assert.equal(isNewerFile({ version: 1, schemaVersion: SCHEMA_VERSION }), false);
+    assert.equal(isNewerFile({ version: 1, schemaVersion: SCHEMA_VERSION + 1 }), true);
+    assert.equal(isNewerFile({ version: STATE_VERSION + 1, schemaVersion: SCHEMA_VERSION }), true);
+});
+
+test("migrations run in order and a gap in the chain is an error", () => {
+    const calls = [];
+    const chain = [
+        { from: 0, to: 1, up: (s) => (calls.push("0->1"), { ...s, a: true }) },
+        { from: 1, to: 2, up: (s) => (calls.push("1->2"), { ...s, b: s.a }) },
+    ];
+    const { state, from, applied } = migrateState({ steps: [] }, { migrations: chain, target: 2 });
+    assert.equal(from, 0);
+    assert.deepEqual(applied, ["0->1", "1->2"]);
+    assert.deepEqual(calls, ["0->1", "1->2"]);
+    assert.equal(state.schemaVersion, 2);
+    assert.equal(state.version, STATE_VERSION);
+    assert.equal(state.b, true);
+    assert.throws(() => migrateState({ version: 0 }, { migrations: [chain[1]], target: 2 }), SchemaError);
+});
+
+test("legacy v1 and unversioned files upgrade to the current version without repairs", () => {
+    const { state, applied } = migrateState(legacyV1());
+    assert.deepEqual(applied, ["1->2"]);
+    assert.equal(state.version, 1);
+    assert.equal(state.schemaVersion, SCHEMA_VERSION);
+    assert.deepEqual(state.pastMissions[0].progress, { done: 1, total: 1 });
+    assert.deepEqual(state.run.retryHistory, []);
+    assert.deepEqual(state.run.history, []);
+    assert.deepEqual(state.run.stages[0].attemptHistory, []);
+    assert.deepEqual(validateState(state, NOW).repairs, []);
+
+    const unversioned = legacyV1();
+    delete unversioned.version;
+    delete unversioned.turn;
+    const upgraded = migrateState(unversioned);
+    assert.deepEqual(upgraded.applied, ["0->1", "1->2"]);
+    assert.deepEqual(upgraded.state.turn, { state: "idle", lastOutcome: null, planChangedThisTurn: false });
+    assert.deepEqual(validateState(upgraded.state, NOW).repairs, []);
+});
+
+test("loading a legacy file migrates in memory; the write path keeps a backup and upgrades it in a form v0.8.0 still accepts", async () => {
+    await withDir(async (dir, file) => {
+        await write(file, legacyV1());
+        const view = await loadStateDetailed(file);
+        assert.equal(view.status, "migrated");
+        assert.equal(view.state.schemaVersion, SCHEMA_VERSION);
+        assert.equal((await read(file)).schemaVersion, undefined, "plain reads never write");
+
+        const upgraded = await loadStateDetailed(file, { repair: true });
+        assert.equal(upgraded.status, "migrated");
+        assert.equal((await read(upgraded.backupPath)).schemaVersion, undefined);
+        const onDisk = await read(file);
+        assert.equal(onDisk.schemaVersion, SCHEMA_VERSION);
+        assert.equal(onDisk.version, 1);
+        assert.ok(v080Accepts(onDisk), "a v0.8.0 reader still accepts the migrated file");
+        assert.equal((await loadStateDetailed(file)).status, "ok");
+
+        const next = updateStep(upgraded.state, { step: 2, status: "done", evidence: "Built" });
+        assert.equal(summarize(next).progress.done, 2);
+        assert.equal(recordPrompt(next, "go").turn.state, "running");
+    });
+});
+
+test("a newer schema loads read-only and is never overwritten", async () => {
+    await withDir(async (dir, file) => {
+        const future = { ...legacyV1(), schemaVersion: SCHEMA_VERSION + 1, futureField: { x: 1 } };
+        await write(file, future);
+        const original = await readFile(file, "utf-8");
+        const warnings = [];
+        const state = await loadState(file, { repair: true, onWarning: (m) => warnings.push(m) });
+        assert.ok(isReadOnlyState(state));
+        assert.equal(state.mission, "Ship feature");
+        assert.equal(summarize(state).readOnly, true);
+        assert.match(warnings[0], /newer than this extension supports/);
+
+        await assert.rejects(saveState(file, state), ReadOnlyStateError);
+        await assert.rejects(saveState(file, setPlan(null, { mission: "New", steps: ["A"] })), ReadOnlyStateError);
+        assert.equal(await readFile(file, "utf-8"), original);
+        assert.deepEqual(await readdir(dir), ["mission-flow.json"]);
+    });
+});
+
+test("unparseable or structurally hopeless files are quarantined, not crashed on", async () => {
+    for (const bad of ["{not json", "[1,2]", JSON.stringify({ version: "abc" }), JSON.stringify({ version: 1, schemaVersion: 2, steps: "oops" })]) {
+        await withDir(async (dir, file) => {
+            await write(file, bad);
+            assert.equal(await loadState(file, { onWarning: () => {} }), null);
+            assert.equal(await readFile(file, "utf-8"), bad, "plain reads do not quarantine");
+
+            const warnings = [];
+            const report = await loadStateDetailed(file, { repair: true });
+            assert.equal(report.status, "quarantined");
+            assert.equal(report.state, null);
+            assert.equal(await readFile(report.backupPath, "utf-8"), bad);
+            assert.deepEqual((await readdir(dir)).filter((f) => f === "mission-flow.json"), []);
+            await saveState(file, setPlan(null, { mission: "Fresh", steps: ["A"] }));
+            assert.equal((await loadState(file, { onWarning: (m) => warnings.push(m) })).mission, "Fresh");
+            assert.deepEqual(warnings, []);
+        });
+    }
+});
+
+test("fixable corruption is repaired with a backup copy of the original", async () => {
+    await withDir(async (dir, file) => {
+        const corrupt = {
+            ...legacyV1(),
+            schemaVersion: SCHEMA_VERSION,
+            steps: [
+                { title: "Design", status: "active" },
+                { title: "Build", status: "active" },
+                { status: "done" },
+                { title: "Test", status: "in_progress" },
+            ],
+            blocker: { step: 9, reason: "Waiting" },
+            turn: { state: "weird", lastOutcome: "nope", planChangedThisTurn: 0 },
+            activity: "not a list",
+            pastMissions: [{ mission: "Older", steps: [] }, "junk"],
+            children: [{ id: "child-1" }, { name: "no id" }],
+        };
+        await write(file, corrupt);
+        const original = await readFile(file, "utf-8");
+
+        const report = await loadStateDetailed(file, { repair: true, now: NOW });
+        assert.equal(report.status, "repaired");
+        assert.ok(report.repairs.length >= 7, report.repairs.join("\n"));
+        assert.equal(await readFile(report.backupPath, "utf-8"), original);
+        const { state } = report;
+        assert.deepEqual(state.steps.map((s) => [s.title, s.status]), [
+            ["Design", "active"], ["Build", "pending"], ["Test", "pending"],
+        ]);
+        assert.deepEqual(state.blocker, { step: null, reason: "Waiting" });
+        assert.deepEqual(state.turn, { state: "idle", lastOutcome: null, planChangedThisTurn: false });
+        assert.deepEqual(state.activity, []);
+        assert.deepEqual(state.pastMissions, [{ mission: "Older", steps: [], progress: { done: 0, total: 0 } }]);
+        assert.deepEqual(state.children, [{ id: "child-1" }]);
+
+        assert.equal((await loadStateDetailed(file)).status, "ok", "the repaired file is written back clean");
+        assert.equal(summarize(await loadState(file)).activeStep.title, "Design");
+    });
+});
+
+test("files written by the current version load unchanged with no backups", async () => {
+    await withDir(async (dir, file) => {
+        const state = updateStep(setPlan(null, { mission: "Ship", steps: ["A", "B"] }), { step: 1, status: "active" });
+        await saveState(file, state);
+        const report = await loadStateDetailed(file, { repair: true });
+        assert.equal(report.status, "ok");
+        assert.deepEqual(report.repairs, []);
+        assert.deepEqual(report.state, { ...state, pastMissions: [] });
+        assert.deepEqual(await readdir(dir), ["mission-flow.json"]);
+        assert.ok(v080Accepts(await read(file)), "new files stay readable by v0.8.0");
+    });
+});

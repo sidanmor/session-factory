@@ -12,6 +12,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/extension.mjs` | Extension entry (scaffolded with `extensions_manage scaffold kind=canvas`): tools, hook, session-event observers, canvas. |
 | `.github/extensions/session-factory/extension.json` | Canvas declaration (`session-factory`) and its read-only `get_mission_flow` action. |
 | `.github/extensions/session-factory/store.mjs` | Pure state transitions and JSON persistence. |
+| `.github/extensions/session-factory/schema.mjs` | `mission-flow.json` schema version, migration chain and structural validation. |
 | `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, decision timeout, default view and default flow). |
 | `.github/extensions/session-factory/decisions.mjs` | Validates and submits explicit default choices for eligible agent-initiated forms. |
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events. |
@@ -24,7 +25,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/canvas-page/styles.mjs` | Canvas page styles. |
 | `.github/extensions/session-factory/canvas-page/markup.mjs` | Canvas page body markup: toolbar, ⚙ settings panel, step details drawer and dialog shell. |
 | `.github/extensions/session-factory/canvas-page/client/` | Browser script fragments, concatenated in order by `client/index.mjs` into one inline script: `core` (helpers, API), `views` (list, graph, timeline, nested sessions), `render` (Current Mission, Session Factory, Full Session), `dashboard`, `state` (DOM references, paint, view and scope), `drawer`, `dialogs-*` (modal, configurations, templates, export), `settings` and `poll`. |
-| `.github/extensions/session-factory/test/` | `node:test` suite for the state and settings logic, plus zero-dependency canvas UI tests (`canvas-page.test.mjs` runs the page script in `node:vm` against a fake DOM). |
+| `.github/extensions/session-factory/test/` | `node:test` suite for the state, schema and settings logic, plus zero-dependency canvas UI tests (`canvas-page.test.mjs` runs the page script in `node:vm` against a fake DOM). |
 | `.github/skills/mission-flow/SKILL.md` | Skill telling the agent how to read/update the plan each turn. |
 
 ## How it works
@@ -32,6 +33,22 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 - **Storage.** State lives in the session workspace (`session.workspacePath`) at
   `files/session-factory/mission-flow.json`, so it is per session and survives resume. It is
   written atomically (temp file + rename) and all writes are serialized in-process.
+- **Schema versioning.** The file carries two fields. `version` is the file format and stays `1`,
+  so releases up to v0.8.0 (which only accept `version === 1` and otherwise start a fresh flow
+  over the file) keep reading upgraded files instead of overwriting them. `schemaVersion`
+  (currently `2`, defined in `schema.mjs`) drives migrations.
+  On load an ordered migration chain upgrades older files (`0→1` stamps unversioned legacy
+  files, `1→2` fills fields added since v1 such as `pastMissions`, `turn`, archived mission
+  progress and configured-run history arrays), then structural validation repairs fixable
+  problems (untitled steps, unknown statuses, several active steps, out-of-range blockers,
+  malformed activity, child links or runs). Plain reads (tools, canvas, dashboard) only migrate
+  and repair in memory; the serialized write path persists the result and keeps the original as
+  `mission-flow.json.schema<N>.bak` (migration) or `mission-flow.json.repaired-<time>.bak` (repair).
+  Files that cannot be repaired (invalid JSON, non-object root, unusable `version` or
+  `schemaVersion`, non-array `steps`) are moved to `mission-flow.json.corrupt-<time>.bak` and the
+  session starts fresh. A file with a **newer** `schemaVersion` (or a newer `version` alongside a
+  `schemaVersion`) is shown read-only with a warning and is never overwritten: writes fail with a
+  "read-only" error until Session Factory is updated. Each warning is logged once per session.
 - **Agent tools.** `mission_flow_get`, `mission_flow_set_plan`, `mission_flow_update_step`,
   `mission_flow_set_blocker`. Marking a step `done` is rejected without `evidence`; `blocked`
   requires a `note`; `skipped` removes a step from progress totals. Only one step can be `active`.

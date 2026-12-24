@@ -146,12 +146,15 @@ function render(s) {
     : '';
   const turn = s.turn && s.turn.lastOutcome && s.turn.lastOutcome !== 'completed'
     ? '<div class="muted">Last turn: ' + esc(s.turn.lastOutcome) + '</div>' : '';
+  const readOnly = s.readOnly
+    ? '<div class="blocker"><strong>Read-only:</strong> this mission flow was saved by a newer Session Factory (schema v' + esc(s.schemaVersion) + '). Update the extension to change it.</div>'
+    : '';
   const body = view === 'graph' ? graphView(s)
     : view === 'timeline' ? timelineView(s.steps.flatMap((st) => [{ ...st, start: st.startedAt, end: st.finishedAt }, ...(st.children || []).map(childRow)]), 'No step has started yet.')
     : listView(s);
   return pageHead('Current Mission', tag) + factory +
     '<div class="summary"><p class="mission">' + esc(s.mission) + '</p>' + progressSummary(s) + '</div>' +
-    turn + blocker + supervisorPanel(s) + stalledBanner(s.stalledStep) + nestedStrip(s) +
+    readOnly + turn + blocker + supervisorPanel(s) + stalledBanner(s.stalledStep) + nestedStrip(s) +
     '<div class="hint">Click a step for details or to Ask Copilot.</div>' + body + activityList(s);
 }
 function sessionMissions(s) {

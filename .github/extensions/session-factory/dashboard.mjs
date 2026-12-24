@@ -50,7 +50,7 @@ export async function scanSessions(root, { currentSessionId, force = false, now 
         } catch {
             return null;
         }
-        const state = await loadState(file).catch(() => null);
+        const state = await loadState(file, { onWarning: () => {} }).catch(() => null);
         if (!state?.mission) return null;
         const id = dir.split(/[\\/]/).pop();
         const active = activeStep(state);

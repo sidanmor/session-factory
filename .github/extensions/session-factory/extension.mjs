@@ -32,6 +32,7 @@ import { joinSession, createCanvas } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
 import {
     MissionFlowError,
+    ReadOnlyStateError,
     carryLinks,
     childIds,
     contextReminder,
@@ -43,6 +44,7 @@ import {
     editConfiguredRun,
     emptyState,
     failConfiguredStage,
+    isReadOnlyState,
     loadState,
     missionFilePath,
     needsPlan,
@@ -65,6 +67,7 @@ import {
     setBlocker,
     setParent,
     setPlan,
+    setStateWarningHandler,
     shouldProcessSessionIdle,
     startConfiguredRun,
     stopConfiguredRun,
@@ -190,12 +193,33 @@ async function scheduleDecisionTimeout(event) {
     });
 }
 
+// Each distinct load warning (migration, repair, quarantine, newer schema) is logged once.
+const loggedStateWarnings = new Set();
+setStateWarningHandler((message) => {
+    if (loggedStateWarnings.has(message)) return;
+    loggedStateWarnings.add(message);
+    if (loggedStateWarnings.size > 200) loggedStateWarnings.delete(loggedStateWarnings.values().next().value);
+    session?.log(`session-factory: ${message}`, { level: "warning" });
+});
+
+// Background observers skip read-only flows quietly; the load warning already explains why.
+function logStateFailure(prefix, err) {
+    if (err instanceof ReadOnlyStateError) return;
+    session?.log(`session-factory: ${prefix}: ${err.message}`, { level: "warning" });
+}
+
 // Serialize all read-modify-write cycles so hooks, events and tools never race.
+// Only this path repairs, quarantines or upgrades the file on disk.
 let queue = Promise.resolve();
 function withState(workspacePath, mutate) {
     const run = queue.then(async () => {
         const file = missionFilePath(workspacePath);
-        const current = await loadState(file);
+        const current = await loadState(file, { repair: true });
+        if (isReadOnlyState(current)) {
+            throw new ReadOnlyStateError(
+                `This session's mission flow uses schema version ${current.schemaVersion}, newer than this Session Factory supports. It is read-only; update Session Factory to change it.`,
+            );
+        }
         const next = await mutate(current);
         if (next && next !== current) await saveState(file, next);
         return next ?? current;
@@ -229,6 +253,7 @@ function runLines(run) {
 
 function asToolResult(state, headline) {
     const s = summarize(state);
+    if (s.readOnly) headline += `\n(Read-only: written by a newer Session Factory schema; update the extension to change it.)`;
     if (!s.exists) return [headline, "No mission plan exists yet.", ...runLines(s.run)].join("\n");
     const lines = [
         headline,
@@ -455,9 +480,15 @@ async function trackPrompt(prompt) {
     const text = String(prompt ?? "");
     if (!ws || [NUDGE_PREFIX, RUN_PREFIX, SUPERVISOR_PREFIX].some((prefix) => text.startsWith(prefix))) return undefined;
     const { autoMissionFlow: auto } = await loadSettings();
-    const next = auto
-        ? await ensureDraft(session, prompt)
-        : await withState(ws, (cur) => (cur?.mission ? recordPrompt(cur, prompt) : cur));
+    let next;
+    try {
+        next = auto
+            ? await ensureDraft(session, prompt)
+            : await withState(ws, (cur) => (cur?.mission ? recordPrompt(cur, prompt) : cur));
+    } catch (err) {
+        if (!(err instanceof ReadOnlyStateError)) throw err;
+        next = await loadState(missionFilePath(ws));
+    }
     supervisorConfiguredTurn ||= ["running", "paused", "awaiting_approval"].includes(next?.run?.status);
     return contextReminder(next, { auto });
 }
@@ -471,11 +502,16 @@ async function nudgeIfNoPlan(input) {
     const { autoMissionFlow } = await loadSettings();
     if (!autoMissionFlow) return undefined;
     let nudge = false;
-    await withState(ws, (cur) => {
-        if (!cur?.mission || !needsPlan(cur) || cur.planNudged) return cur;
-        nudge = true;
-        return { ...cur, planNudged: true };
-    });
+    try {
+        await withState(ws, (cur) => {
+            if (!cur?.mission || !needsPlan(cur) || cur.planNudged) return cur;
+            nudge = true;
+            return { ...cur, planNudged: true };
+        });
+    } catch (err) {
+        if (err instanceof ReadOnlyStateError) return undefined;
+        throw err;
+    }
     if (!nudge) return undefined;
     return {
         decision: "block",
@@ -1101,7 +1137,7 @@ session.on("session.idle", (event) => {
                     }
                 });
         })
-        .catch((err) => session?.log(`session-factory: failed to advance configured run: ${err.message}`, { level: "warning" }));
+        .catch((err) => logStateFailure("failed to advance configured run", err));
 });
 session.on("elicitation.requested", (event) => {
     if (!event.agentId) supervisorEpoch++;
@@ -1127,7 +1163,7 @@ function recordOnActiveStep(mutate) {
     const ws = workspaceOrNull(session);
     if (!ws) return;
     withState(ws, (cur) => (cur?.mission ? mutate(cur) : cur))
-        .catch((err) => session?.log(`session-factory: failed to record step details: ${err.message}`, { level: "warning" }));
+        .catch((err) => logStateFailure("failed to record step details", err));
 }
 session.on("tool.execution_start", (event) => {
     const { toolCallId, toolName, arguments: args } = event.data ?? {};

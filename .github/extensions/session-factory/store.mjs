@@ -2,14 +2,23 @@
 // JSON in the session workspace. All mutation helpers are pure (they return a
 // new state) so they can be unit-tested without the Copilot runtime.
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getCatalogStage, isRemovedStageId } from "./stage-catalog.mjs";
+import {
+    MAX_ACTIVITY,
+    SCHEMA_VERSION,
+    STATE_VERSION,
+    STEP_STATUSES,
+    TURN_OUTCOMES,
+    SchemaError,
+    isNewerFile,
+    migrateState,
+    readSchemaVersion,
+    validateState,
+} from "./schema.mjs";
 
-export const STATE_VERSION = 1;
-export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"];
-export const TURN_OUTCOMES = ["completed", "interrupted", "error"];
-export const MAX_ACTIVITY = 40;
+export { MAX_ACTIVITY, SCHEMA_VERSION, STATE_VERSION, STEP_STATUSES, TURN_OUTCOMES };
 export const STALL_TURNS = 3;
 const MAX_PROMPT_CHARS = 120;
 const MAX_REPLY_CHARS = 240;
@@ -23,6 +32,7 @@ export function missionFilePath(workspacePath) {
 export function emptyState(now = new Date().toISOString()) {
     return {
         version: STATE_VERSION,
+        schemaVersion: SCHEMA_VERSION,
         mission: null,
         steps: [],
         blocker: null,
@@ -33,22 +43,154 @@ export function emptyState(now = new Date().toISOString()) {
     };
 }
 
-export async function loadState(file) {
+// States loaded from a file written by a newer schema. They are shown but
+// never written back, so a downgrade cannot destroy newer data.
+const readOnlyStates = new WeakSet();
+let warningHandler = null;
+
+/** Route load warnings (migration, repair, quarantine, newer version) to a logger. */
+export function setStateWarningHandler(handler) {
+    warningHandler = typeof handler === "function" ? handler : null;
+}
+
+export function isReadOnlyState(state) {
+    return !!state && typeof state === "object" && readOnlyStates.has(state);
+}
+
+function backupStamp(now) {
+    return now.replace(/[:.]/g, "-");
+}
+
+/**
+ * Load mission-flow.json with migration and validation. Returns a report:
+ * { state, status, readOnly, fromVersion, migrations, repairs, warnings, backupPath }.
+ * status is one of "missing", "ok", "migrated", "repaired", "quarantined", "newer".
+ * Only with repair: true (the serialized read-modify-write path) are backups,
+ * quarantines and upgraded files written; otherwise loading never touches disk.
+ */
+export async function loadStateDetailed(file, { repair = false, now = new Date().toISOString() } = {}) {
+    const report = {
+        state: null, status: "missing", readOnly: false, fromVersion: null,
+        migrations: [], repairs: [], warnings: [], backupPath: null,
+    };
+    let text;
     try {
-        const parsed = JSON.parse(await readFile(file, "utf-8"));
-        if (parsed?.version !== STATE_VERSION) return null;
-        return parsed;
+        text = await readFile(file, "utf-8");
     } catch (err) {
-        if (err?.code === "ENOENT") return null;
+        if (err?.code === "ENOENT") return report;
         throw err;
     }
+
+    const quarantine = async (reason) => {
+        report.status = "quarantined";
+        report.state = null;
+        if (repair) {
+            const target = `${file}.corrupt-${backupStamp(now)}.bak`;
+            await rename(file, target);
+            report.backupPath = target;
+            report.warnings.push(`mission-flow.json was unreadable (${reason}); moved to ${target} and starting fresh.`);
+        } else {
+            report.warnings.push(`mission-flow.json is unreadable (${reason}).`);
+        }
+        return report;
+    };
+
+    let raw;
+    try {
+        raw = JSON.parse(text);
+    } catch (err) {
+        return quarantine(`invalid JSON: ${err.message}`);
+    }
+    const version = readSchemaVersion(raw);
+    report.fromVersion = version;
+    if (version === null) return quarantine("missing root object or invalid version");
+
+    if (isNewerFile(raw)) {
+        // Unknown newer shape: show a best-effort repaired view, never write it.
+        let view;
+        try {
+            view = validateState(raw, now).state;
+        } catch {
+            view = structuredClone(raw);
+        }
+        view.version = raw.version;
+        view.schemaVersion = version;
+        readOnlyStates.add(view);
+        report.state = view;
+        report.status = "newer";
+        report.readOnly = true;
+        report.warnings.push(
+            `mission-flow.json uses schema version ${version}, newer than this extension supports (${SCHEMA_VERSION}); ` +
+            "it is loaded read-only. Update Session Factory to change the mission flow.",
+        );
+        return report;
+    }
+
+    let state;
+    try {
+        const migrated = migrateState(raw);
+        report.migrations = migrated.applied;
+        const validated = validateState(migrated.state, now);
+        report.repairs = validated.repairs;
+        state = validated.state;
+    } catch (err) {
+        if (err instanceof SchemaError) return quarantine(err.message);
+        throw err;
+    }
+
+    report.state = state;
+    if (report.repairs.length > 0) {
+        report.status = "repaired";
+        if (repair) {
+            const target = `${file}.repaired-${backupStamp(now)}.bak`;
+            await copyFile(file, target);
+            report.backupPath = target;
+            await saveState(file, state);
+        }
+        report.warnings.push(
+            `mission-flow.json had structural problems and was repaired${report.backupPath ? ` (original kept at ${report.backupPath})` : ""}: ${report.repairs.join(" ")}`,
+        );
+    } else if (report.migrations.length > 0) {
+        report.status = "migrated";
+        if (repair) {
+            const target = `${file}.schema${version}.bak`;
+            await copyFile(file, target);
+            report.backupPath = target;
+            await saveState(file, state);
+        }
+    } else {
+        report.status = "ok";
+    }
+    return report;
+}
+
+/** Load the current state, or null when there is none (or it was quarantined). */
+export async function loadState(file, { repair = false, onWarning } = {}) {
+    const report = await loadStateDetailed(file, { repair });
+    const warn = onWarning ?? warningHandler;
+    if (warn) for (const message of report.warnings) warn(message, { file, status: report.status });
+    return report.state;
 }
 
 export async function saveState(file, state) {
+    if (isReadOnlyState(state) || isNewerFile(state)) {
+        throw new ReadOnlyStateError(readOnlyMessage(readSchemaVersion(state)));
+    }
+    let onDisk = null;
+    try {
+        onDisk = JSON.parse(await readFile(file, "utf-8"));
+    } catch {
+        // Missing or unreadable files may be overwritten.
+    }
+    if (onDisk && isNewerFile(onDisk)) throw new ReadOnlyStateError(readOnlyMessage(readSchemaVersion(onDisk)));
     await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     await writeFile(tmp, JSON.stringify(state, null, 2), "utf-8");
     await rename(tmp, file);
+}
+
+function readOnlyMessage(version) {
+    return `This session's mission flow was written by a newer Session Factory (schema version ${version}; this extension supports ${SCHEMA_VERSION}). It is read-only here; update Session Factory to change it.`;
 }
 
 function clone(state) {
@@ -103,6 +245,9 @@ function stepIndex(state, stepNumber) {
 }
 
 export class MissionFlowError extends Error {}
+
+/** Raised when trying to change a mission flow written by a newer schema. */
+export class ReadOnlyStateError extends MissionFlowError {}
 
 /**
  * Create or replace the plan. When revising an existing plan, steps whose
@@ -1105,11 +1250,13 @@ export function summarizeSession(state, prompts) {
 
 /** Compact snapshot for the canvas and tool results. */
 export function summarize(state) {
+    const readOnly = isReadOnlyState(state);
     if (!state || !state.mission) {
-        return { exists: false, run: state?.run ?? null };
+        return { exists: false, run: state?.run ?? null, ...(readOnly ? { readOnly } : {}) };
     }
     return {
         exists: true,
+        ...(readOnly ? { readOnly, schemaVersion: state.schemaVersion } : {}),
         ...missionSnapshot(state),
         activeStep: activeStep(state),
         stalledStep: stalledStep(state),
