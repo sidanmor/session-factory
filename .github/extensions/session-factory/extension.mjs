@@ -110,7 +110,7 @@ import {
     saveCustomStage,
     setDefaultConfiguration,
 } from "./configurations.mjs";
-import { exportFlow } from "./export.mjs";
+import { exportFilename, exportFlow, normalizeExportFormat } from "./export.mjs";
 import { scanSessions } from "./dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
 
@@ -750,8 +750,8 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 sendJson(403, { error: "forbidden" });
                 return;
             }
-            const sessionSummary = async () =>
-                summarizeSession(ws ? await loadState(missionFilePath(ws)) : null, live ? await sessionRequests(live) : []);
+            const sessionSummary = async (options) =>
+                summarizeSession(ws ? await loadState(missionFilePath(ws)) : null, live ? await sessionRequests(live) : [], options);
             const userError = (err) => {
                 if (err instanceof MissionFlowError || err?.userFacing) {
                     sendJson(400, { error: err.message });
@@ -963,12 +963,12 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
             if (url.pathname === "/export") {
                 const body = req.method === "POST" ? await readJsonBody(req) : Object.fromEntries(url.searchParams);
                 const scope = body.scope === "session" ? "session" : "mission";
-                const format = body.format === "mermaid" ? "mermaid" : "markdown";
-                const text = exportFlow({ scope, format }, await sessionSummary());
+                const format = normalizeExportFormat(body.format);
+                const text = exportFlow({ scope, format }, await sessionSummary({ includeExportDetails: true }));
                 if (req.method !== "POST") return sendJson(200, { scope, format, text });
                 if (!ws) return sendJson(400, { error: "This session has no workspace." });
                 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-                const file = join(ws, "files", "session-factory", "exports", `${scope}-flow-${stamp}.${format === "mermaid" ? "mmd" : "md"}`);
+                const file = join(ws, "files", "session-factory", "exports", exportFilename(scope, format, stamp));
                 await mkdir(dirname(file), { recursive: true });
                 await writeFile(file, text, "utf-8");
                 sendJson(200, { scope, format, text, file });
