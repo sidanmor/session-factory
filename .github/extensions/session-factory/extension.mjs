@@ -78,6 +78,9 @@ import {
     summarize,
     summarizeSession,
     updateStep,
+    planHistory,
+    restorePlanRevision,
+    undoPlanChange,
 } from "./store.mjs";
 import {
     MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS, SCOPES, VIEWS,
@@ -736,7 +739,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
             const ws = workspaceOrNull(live);
             const url = new URL(req.url ?? "/", "http://127.0.0.1");
             const authorized = req.headers["x-session-factory-token"] === token;
-            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session", "/supervisor"];
+            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session", "/supervisor", "/plan-history"];
             if (protectedRoutes.includes(url.pathname) && !authorized) {
                 sendJson(403, { error: "forbidden" });
                 return;
@@ -803,7 +806,8 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                         const next = await withState(ws, (cur) => {
                             const mission = String(body.mission ?? "").trim()
                                 || (cur?.draft && cur.mission) || template.name;
-                            return setPlan(cur, { mission, steps: template.steps, newMission: (cur?.steps?.length ?? 0) > 0 });
+                            return setPlan(cur, { mission, steps: template.steps, newMission: (cur?.steps?.length ?? 0) > 0 },
+                                undefined, { source: "user", action: "template", summary: `Applied template: ${template.name}` });
                         });
                         return sendJson(200, summarize(next));
                     } catch (err) {
@@ -812,6 +816,29 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     }
                 }
                 return sendJson(400, { error: "Unsupported template action." });
+            }
+            if (url.pathname === "/plan-history") {
+                if (req.method === "GET") {
+                    return sendJson(200, planHistory(ws ? await loadState(missionFilePath(ws)) : null));
+                }
+                if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
+                if (!ws) return sendJson(400, { error: "This session has no workspace." });
+                const body = await readJsonBody(req);
+                const meta = { source: "user" };
+                try {
+                    let next;
+                    if (body.action === "undo") {
+                        next = await withState(ws, (cur) => undoPlanChange(cur, undefined, meta));
+                    } else if (body.action === "restore") {
+                        next = await withState(ws, (cur) => restorePlanRevision(cur, body.revision, undefined, meta));
+                    } else {
+                        return sendJson(400, { error: "Unsupported plan history action." });
+                    }
+                    return sendJson(200, { ...summarize(next), history: planHistory(next) });
+                } catch (err) {
+                    if (userError(err)) return;
+                    throw err;
+                }
             }
             if (url.pathname === "/configurations") {
                 const repoRoot = await getRepoRoot();

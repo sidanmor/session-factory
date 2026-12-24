@@ -37,6 +37,7 @@ function paintDrawerInfo() {
   if (st.prompt) kv.push(['Prompt', esc(st.prompt.text) + ' <span class="muted">' + esc(time(st.prompt.at)) + '</span>']);
   if (st.reply) kv.push(['Last reply', esc(st.reply.text) + ' <span class="muted">' + esc(time(st.reply.at)) + '</span>']);
   if (st.evidence) kv.push(['Evidence', esc(st.evidence)]);
+  if (st.priorEvidence?.length) kv.push(['Earlier evidence', st.priorEvidence.map((e) => esc(e.evidence) + ' <span class="muted">(was ' + esc(e.status) + ', replaced in revision ' + esc(e.revision) + ')</span>').join('<br>')]);
   if (st.note) kv.push(['Note', esc(st.note)]);
   if (st.signals?.length) kv.push(['Completion signals', st.signals.map((x) => esc(SIGNAL_LABELS[x.kind] || x.kind) + ' <code>' + esc(x.detail || '') + '</code> <span class="muted">' + esc(time(x.at)) + '</span>').join('<br>') +
     (st.status === 'active' ? '<div class="muted">Hints only — use Verify this step to confirm.</div>' : '')]);

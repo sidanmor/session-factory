@@ -12,6 +12,7 @@ import { DRAWER_SCRIPT } from "./drawer.mjs";
 import { DIALOGS_MODAL_SCRIPT } from "./dialogs-modal.mjs";
 import { DIALOGS_CONFIGURATIONS_SCRIPT } from "./dialogs-configurations.mjs";
 import { DIALOGS_TEMPLATES_SCRIPT } from "./dialogs-templates.mjs";
+import { DIALOGS_PLAN_HISTORY_SCRIPT } from "./dialogs-plan-history.mjs";
 import { DIALOGS_EXPORT_SCRIPT } from "./dialogs-export.mjs";
 import { settingsScript } from "./settings.mjs";
 import { pollScript } from "./poll.mjs";
@@ -27,6 +28,7 @@ export function clientScript(token) {
         DIALOGS_MODAL_SCRIPT,
         DIALOGS_CONFIGURATIONS_SCRIPT,
         DIALOGS_TEMPLATES_SCRIPT,
+        DIALOGS_PLAN_HISTORY_SCRIPT,
         DIALOGS_EXPORT_SCRIPT,
         settingsScript(),
         pollScript(),
