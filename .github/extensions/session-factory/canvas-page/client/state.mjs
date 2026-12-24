@@ -59,11 +59,13 @@ function updateDecisionTimeoutStatus() {
   if (decisionTimeoutStatus.textContent !== text) decisionTimeoutStatus.textContent = text;
 }
 function paint() {
-  viewSeg.hidden = scope === 'dashboard' || scope === 'factory';
+  viewSeg.hidden = scope === 'dashboard' || scope === 'factory' || scope === 'team';
   if (scope === 'session') {
     root.innerHTML = sessionFlow ? renderSession(sessionFlow) : '<p class="muted">' + (sessionError || 'Loading full session flow…') + '</p>';
   } else if (scope === 'dashboard') {
     root.innerHTML = dashboard ? renderDashboard(dashboard) : '<p class="muted">' + (dashboardError || 'Scanning sessions…') + '</p>';
+  } else if (scope === 'team') {
+    root.innerHTML = renderTeam();
   } else if (scope === 'factory') {
     root.innerHTML = lastState ? renderFactory(lastState) : '<p class="muted">Loading Session Factory…</p>';
   } else {
@@ -112,7 +114,7 @@ function setView(next) {
   viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
 }
 function setScope(next) {
-  scope = ['session', 'factory', 'dashboard'].includes(next) ? next : 'mission';
+  scope = ['session', 'factory', 'dashboard', 'team'].includes(next) ? next : 'mission';
   scopeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.scope === scope)));
 }
 viewButtons.forEach((b) => b.addEventListener('click', () => {
@@ -126,6 +128,7 @@ scopeButtons.forEach((b) => b.addEventListener('click', () => {
   paint();
   refreshSession();
   refreshDashboard(true);
+  refreshTeam();
 }));
 
 `;

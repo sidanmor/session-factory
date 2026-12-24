@@ -15,6 +15,7 @@ export function bodyMarkup() {
     <button type="button" id="view-timeline" data-view="timeline" aria-pressed="false">Timeline</button>
   </div>
   <button class="btn" type="button" data-scope="dashboard" aria-pressed="false">All Sessions</button>
+  <button class="btn" type="button" data-scope="team" aria-pressed="false">Team</button>
   <div class="tb-actions">
   <button class="icon" id="templates-btn" title="Mission templates" aria-label="Mission templates">Templates</button>
   <button class="icon" id="plan-history-btn" title="Plan history" aria-label="Plan history">History</button>
@@ -64,6 +65,7 @@ export function bodyMarkup() {
         <option value="session">Full Session</option>
         <option value="factory">Session Factory</option>
         <option value="dashboard">All Sessions</option>
+        <option value="team">Team</option>
       </select>
     </label>
     <fieldset class="setting" id="notification-settings" disabled>

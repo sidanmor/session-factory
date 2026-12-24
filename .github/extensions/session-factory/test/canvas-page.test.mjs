@@ -43,7 +43,7 @@ async function flush() {
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHistory = null, planHistory = null, templates = null, token = "test-token" } = {}) {
+async function bootCanvas({ state, sessionFlow = null, dashboard = null, team = null, runHistory = null, planHistory = null, templates = null, token = "test-token" } = {}) {
     const html = renderPage(token);
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1, "the page has exactly one inline script");
@@ -93,6 +93,10 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
         }
         if (path === "./session-flow") return respond(sessionFlow);
         if (path.startsWith("./dashboard")) return respond(dashboard);
+        if (path === "./team") {
+            if (opts.method !== "POST") return respond(team);
+            return respond(JSON.parse(opts.body).action === "preview" ? team.preview : { published: true });
+        }
         if (path === "./run?history=1") return respond(runHistory);
         if (path === "./run" && opts.method === "POST") return respond(state);
         if (path === "./plan-history") return respond(opts.method === "POST" ? state : planHistory);
@@ -107,7 +111,7 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
         return respond({});
     };
     const context = vm.createContext({
-        document: doc, fetch, console,
+        document: doc, fetch, console, FormData,
         setInterval: (fn, ms) => { intervals.push(ms); return intervals.length; },
         setTimeout: () => 0,
         getSelection: () => null,
@@ -405,6 +409,63 @@ test("All Sessions fetches the dashboard and nests child sessions under their pa
     assert.match(root, /1 stalled/);
     assert.match(root, /class="card current"[\s\S]*Parent[\s\S]*class="nest"[\s\S]*↳ Child &lt;x&gt;/);
     assert.match(root, /data-open-session="b"/);
+});
+
+test("Team reads snapshots without publishing and renders separate sub-step progress", async () => {
+    const page = await bootCanvas({
+        state: stateOf(plan(), { defaultScope: "team" }),
+        team: { configured: true, destination: "example/team @ status", warnings: [], summaries: [{
+            mission: "Teammate <mission>", publisher: "teammate", publishedAt: "2025-01-01T10:00:00Z",
+            progress: { done: 1, total: 3 }, activeStep: { number: 2, title: "Review", subStepProgress: { done: 1, total: 2 } },
+            blocked: true, stalled: false, prLinks: [],
+        }] },
+    });
+    const root = page.el("root");
+    assert.equal(page.el("view-seg").hidden, true);
+    assert.match(root.innerHTML, /Teammate &lt;mission&gt;/);
+    assert.match(root.innerHTML, /1\/3 steps done · Blocked/);
+    assert.match(root.innerHTML, /Active: 2\. Review · 1\/2 sub-steps done/);
+    assert.match(root.innerHTML, /data-team-preview/);
+    root.fire("click", { target: fakeTarget(root, "[data-team-refresh]", {}) });
+    await flush();
+    const requests = page.requests.filter((r) => r.path === "./team");
+    assert.equal(requests.length, 2);
+    assert.ok(requests.every((r) => r.method === "GET" && r.headers["X-Session-Factory-Token"] === "test-token"));
+});
+
+test("Team publish submits labels for preview and sends only the preview ID on confirmation", async () => {
+    const destination = "example/team @ status";
+    const page = await bootCanvas({
+        state: stateOf(plan()),
+        team: { configured: true, destination, warnings: [], summaries: [],
+            preview: { id: "reviewed", destination, summary: { mission: "Team <release>" } } },
+    });
+    page.scopeButtons.find((b) => b.dataset.scope === "team").fire("click");
+    await flush();
+    const root = page.el("root");
+    const modalBody = page.el("modal-body");
+    const form = fakeElement(page.doc, "publish-form");
+    form.parentNode = modalBody;
+    const status = fakeElement(page.doc, "publish-status");
+    form.querySelector = (selector) => selector === "button" ? fakeElement(page.doc, "preview-button") : status;
+    const confirm = fakeElement(page.doc, "confirm");
+    modalBody.querySelector = (selector) => ({
+        "[data-team-form]": form, "[data-team-confirm]": confirm, "[role=status]": status,
+    })[selector] ?? null;
+    page.context.FormData = class {
+        get(name) { return { mission: "Team <release>", activeStep: "Review" }[name]; }
+        has() { return false; }
+    };
+    root.fire("click", { target: fakeTarget(root, "[data-team-preview]", {}) });
+    form.fire("submit");
+    await flush();
+    const writes = () => page.requests.filter((r) => r.path === "./team" && r.method === "POST").map((r) => r.body);
+    assert.match(modalBody.innerHTML, /Team &lt;release&gt;/);
+    assert.deepEqual(writes(), [{ action: "preview", mission: "Team <release>", activeStep: "Review", includePrLinks: false }]);
+    confirm.fire("click");
+    await flush();
+    assert.deepEqual(writes().at(-1), { action: "publish", id: "reviewed" });
+    assert.equal(status.textContent, "Published.");
 });
 
 test("pure render helpers: escaping, durations, timeline and configured retry routes", async () => {

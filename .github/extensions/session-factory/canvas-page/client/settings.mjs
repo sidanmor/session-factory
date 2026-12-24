@@ -154,6 +154,7 @@ defaultScopeBox.addEventListener('change', async () => {
     paint();
     refreshSession();
     refreshDashboard(true);
+    refreshTeam();
     status.textContent = 'Default saved. Applies to newly opened sessions.';
     last = '';
   } catch (e) {

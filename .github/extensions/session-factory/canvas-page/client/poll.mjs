@@ -36,6 +36,7 @@ async function tick() {
           viewInitialized = true;
           refreshSession();
           refreshDashboard(true);
+          refreshTeam();
         }
       }
       updateDecisionTimeoutStatus();

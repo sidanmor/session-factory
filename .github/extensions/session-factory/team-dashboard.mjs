@@ -76,6 +76,7 @@ function prLinks(values) {
 export function makeTeamSummary(state, input, now = new Date().toISOString()) {
     if (!state?.mission || state.draft) throw new TeamDashboardError("Set a mission plan before publishing.");
     const active = activeStep(state);
+    const steps = state.steps.flatMap((step) => [step, ...(step.subSteps ?? [])]);
     return {
         version: 1,
         mission: label(input?.mission, "mission label", 120),
@@ -83,11 +84,12 @@ export function makeTeamSummary(state, input, now = new Date().toISOString()) {
         activeStep: active ? {
             number: active.number,
             title: label(input?.activeStep, "active-step label", 100),
+            ...(active.subSteps?.length ? { subStepProgress: progress({ steps: active.subSteps }) } : {}),
         } : null,
-        blocked: Boolean(state.blocker) || state.steps.some((step) => step.status === "blocked"),
+        blocked: Boolean(state.blocker) || steps.some((step) => step.status === "blocked"),
         stalled: Boolean(stalledStep(state)),
         prLinks: input?.includePrLinks === true
-            ? prLinks(state.steps.flatMap((step) => (step.artifacts?.links ?? []).map(({ value }) => value)))
+            ? prLinks(steps.flatMap((step) => (step.artifacts?.links ?? []).map(({ value }) => value)))
             : [],
         publishedAt: now,
     };
@@ -118,6 +120,14 @@ export function teamPublisher(send = publishTeamSummary, now = Date.now) {
     };
 }
 
+function readProgress(value) {
+    const { done, total } = value ?? {};
+    if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total) || done < 0 || done > total) {
+        throw new TeamDashboardError("Invalid Team summary progress.");
+    }
+    return { done, total };
+}
+
 function readSummary(content) {
     if (typeof content !== "string" || content.length > 8192) throw new TeamDashboardError("Invalid Team summary size.");
     let input;
@@ -126,18 +136,20 @@ function readSummary(content) {
     } catch {
         throw new TeamDashboardError("Team summary is not valid JSON.");
     }
-    const { done, total } = input?.progress ?? {};
     const { activeStep: step, blocked, stalled, publishedAt } = input ?? {};
-    if (input?.version !== 1 || !Number.isSafeInteger(done) || !Number.isSafeInteger(total) ||
-        done < 0 || done > total || (step !== null && (!Number.isSafeInteger(step?.number) || step.number < 1)) ||
+    if (input?.version !== 1 || (step !== null && (!Number.isSafeInteger(step?.number) || step.number < 1)) ||
         typeof blocked !== "boolean" || typeof stalled !== "boolean" ||
         !Array.isArray(input.prLinks) || typeof publishedAt !== "string" || !Number.isFinite(Date.parse(publishedAt))) {
         throw new TeamDashboardError("Invalid Team summary format.");
     }
     return {
         mission: label(input.mission, "mission label", 120),
-        progress: { done, total },
-        activeStep: step === null ? null : { number: step.number, title: label(step.title, "active-step label", 100) },
+        progress: readProgress(input.progress),
+        activeStep: step === null ? null : {
+            number: step.number,
+            title: label(step.title, "active-step label", 100),
+            ...(step.subStepProgress !== undefined ? { subStepProgress: readProgress(step.subStepProgress) } : {}),
+        },
         blocked,
         stalled,
         prLinks: prLinks(input.prLinks),

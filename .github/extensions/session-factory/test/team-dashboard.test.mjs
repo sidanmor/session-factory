@@ -3,6 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { validateState } from "../schema.mjs";
+import { setPlan, summarize, updateStep } from "../store.mjs";
 import {
     loadTeamConfig, makeTeamSummary, normalizeTeamConfig, publishTeamSummary, readTeamSummaries, teamPublisher,
 } from "../team-dashboard.mjs";
@@ -41,6 +43,33 @@ test("summary includes only explicit labels and safe mission metadata", () => {
     assert.equal(makeTeamSummary({ ...state, blocker: null, steps: [{ status: "blocked" }] }, labels, at).blocked, true);
     assert.throws(() => makeTeamSummary({ ...state, draft: true }, labels), /Set a mission plan/);
     assert.throws(() => makeTeamSummary(state, { mission: labels.mission }), /active-step label/);
+});
+
+test("validated sub-steps share counts and flags without sharing their titles or evidence", async () => {
+    let flow = setPlan(null, { mission: "private mission", steps: [
+        { title: "private parent", subSteps: ["private completed", "private blocked", "private skipped"] },
+        "private second step",
+    ] }, at);
+    for (const patch of [
+        { status: "active" },
+        { subStep: 1, status: "done", evidence: "private command output" },
+        { subStep: 2, status: "blocked", note: "private blocker" },
+        { subStep: 3, status: "skipped" },
+    ]) flow = updateStep(flow, { step: 1, ...patch }, at);
+    const { state: stored } = validateState(JSON.parse(JSON.stringify(flow)), at);
+    const summary = makeTeamSummary(stored, labels, at);
+    const local = summarize(stored);
+    assert.deepEqual(summary.progress, local.progress);
+    assert.deepEqual(summary.progress, { done: 0, total: 2 });
+    assert.deepEqual(summary.activeStep.subStepProgress, local.steps[0].subStepProgress);
+    assert.deepEqual(summary.activeStep.subStepProgress, { done: 1, total: 2 });
+    assert.equal(summary.blocked, true);
+    assert.doesNotMatch(JSON.stringify(summary), /private/);
+    const { summaries } = await readTeamSummaries({ ...gist, readGists: ["abcde"] }, async () => ({
+        public: false, owner: { login: "teammate" },
+        files: { "session-factory-summary.json": { content: JSON.stringify(summary) } },
+    }));
+    assert.deepEqual(summaries[0].activeStep, summary.activeStep);
 });
 
 test("publishing needs a fresh one-time confirmation for the exact preview and destination", async () => {
