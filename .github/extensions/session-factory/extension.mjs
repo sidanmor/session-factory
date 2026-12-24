@@ -20,7 +20,7 @@
 //   store.mjs        pure state transitions + JSON persistence (unit tested)
 //   nesting.mjs      parent/child session links and live child summaries
 //   settings.mjs     global user settings (automatic mission flow, default view)
-//   canvas-page.mjs  HTML page rendered by the canvas
+//   canvas-page.mjs  HTML page rendered by the canvas (modules in canvas-page/)
 //   test/            node:test suite
 
 import { execFile, spawn } from "node:child_process";

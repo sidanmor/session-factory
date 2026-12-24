@@ -20,8 +20,11 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
 | `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
-| `.github/extensions/session-factory/canvas-page.mjs` | Canvas page: list, graph and timeline views, step details drawer, templates and export dialogs, dashboard and ⚙ settings. |
-| `.github/extensions/session-factory/test/` | `node:test` suite for the state and settings logic. |
+| `.github/extensions/session-factory/canvas-page.mjs` | Canvas page entry: `renderPage(token)` assembles the HTML from the `canvas-page/` modules below. |
+| `.github/extensions/session-factory/canvas-page/styles.mjs` | Canvas page styles. |
+| `.github/extensions/session-factory/canvas-page/markup.mjs` | Canvas page body markup: toolbar, ⚙ settings panel, step details drawer and dialog shell. |
+| `.github/extensions/session-factory/canvas-page/client/` | Browser script fragments, concatenated in order by `client/index.mjs` into one inline script: `core` (helpers, API), `views` (list, graph, timeline, nested sessions), `render` (Current Mission, Session Factory, Full Session), `dashboard`, `state` (DOM references, paint, view and scope), `drawer`, `dialogs-*` (modal, configurations, templates, export), `settings` and `poll`. |
+| `.github/extensions/session-factory/test/` | `node:test` suite for the state and settings logic, plus zero-dependency canvas UI tests (`canvas-page.test.mjs` runs the page script in `node:vm` against a fake DOM). |
 | `.github/skills/mission-flow/SKILL.md` | Skill telling the agent how to read/update the plan each turn. |
 
 ## How it works
