@@ -7,7 +7,7 @@ export const DIALOGS_CONFIGURATIONS_SCRIPT = `function openConfigurationEditor(c
   const repository = sources?.repository || null;
   const knownIds = new Set(stageCatalog.map((stage) => stage.id));
   const catalogIds = configuration?.stageIds ??
-    (configuration?.stages?.every((stage) => knownIds.has(stage.id)) ? configuration.stages.map((stage) => stage.id) : null);
+    (configuration?.stages?.every((stage) => knownIds.has(stage.id) && stage.when === undefined) ? configuration.stages.map((stage) => stage.id) : null);
   const editing = configuration?.id && !configuration.builtIn ? configuration : null;
   if (editing && !catalogIds) {
     openModal('Edit legacy configuration',
@@ -264,7 +264,8 @@ function openCustomStages(sources, editingStage = null) {
       (stage.requires?.length ? ' · requires: ' + stage.requires.map(titleOf).join(', ') : '') +
       (stage.retryTargetId ? ' · ↶ On failure: return to ' + titleOf(stage.retryTargetId) : '') +
       (stage.manualApproval ? ' · approval gate' : '') +
-      (stage.userInput ? ' · asks you: ' + esc(stage.userInput) : '') + '</div></div>').join('')
+      (stage.userInput ? ' · asks you: ' + esc(stage.userInput) : '') + '</div>' +
+      (stage.when ? '<div class="detail">Run when: ' + esc(conditionLabel(stage.when)) + '</div>' : '') + '</div>').join('')
       : '<div class="empty"><p class="muted" style="margin:0">No custom stages yet. Add one below.</p></div>') +
     '<div class="form-card"><h3>' + (editingStage ? 'Edit ' + esc(editingStage.title) : 'Add a stage') + '</h3>' + where +
     '<label class="setting">Title<input class="txt" id="stage-title" maxlength="120" value="' + esc(editingStage?.title || '') + '" placeholder="Dev env deployment" /></label>' +
@@ -278,11 +279,41 @@ function openCustomStages(sources, editingStage = null) {
     '<label class="setting">On failure, return to<select id="stage-retry">' + options(editingStage?.retryTargetId, 'No retry route') + '</select></label>' +
     '<label class="setting"><span><input type="checkbox" id="stage-approval"' + (editingStage?.manualApproval ? ' checked' : '') +
     ' /> Approval gate: wait for your explicit approval before continuing</span></label>' +
+    '<label class="setting">Run when<select id="stage-condition">' +
+    [['', 'Always'], ['changedFiles', 'Changed files match a glob'], ['branch', 'Branch matches a glob'],
+      ['env', 'Environment variable is set'], ['file', 'Repository file exists']].map(([value, title]) =>
+      '<option value="' + value + '"' + ((editingStage?.when?.type || '') === value ? ' selected' : '') + '>' + title + '</option>').join('') +
+    '</select></label>' +
+    '<label class="setting" id="stage-condition-value-row"><span id="stage-condition-label"></span>' +
+    '<input class="txt" id="stage-condition-value" maxlength="200" value="' +
+    esc(editingStage?.when?.glob ?? editingStage?.when?.name ?? editingStage?.when?.path ?? '') + '" /></label>' +
+    '<label class="setting" id="stage-condition-base-row">Git base<input class="txt" id="stage-condition-base" maxlength="200" value="' +
+    esc(editingStage?.when?.base || '') + '" placeholder="origin/master" /></label>' +
     '<label class="setting">Question to ask you first (optional)<input class="txt" id="stage-input" maxlength="500" value="' + esc(editingStage?.userInput || '') + '" placeholder="Which dev environment should I deploy to?" /></label>' +
     '<div class="run-controls"><button class="btn primary" id="stage-save">' + (editingStage ? 'Save stage' : 'Add stage') + '</button>' +
     (editingStage ? '<button class="btn" id="stage-cancel">Cancel edit</button>' : '') + '</div>' +
     '<span class="msg" id="stage-msg" aria-live="polite"></span></div>' +
     '<div class="run-controls"><button class="btn" id="stage-back">← Back to configurations</button></div>');
+  const conditionType = document.getElementById('stage-condition');
+  const conditionValue = document.getElementById('stage-condition-value');
+  const conditionBase = document.getElementById('stage-condition-base');
+  const conditionFields = {
+    changedFiles: ['glob', 'Changed-file glob', 'src/**/*.ts'],
+    branch: ['glob', 'Branch glob', 'release/*'],
+    env: ['name', 'Variable name', 'RUN_DEV_TESTS'],
+    file: ['path', 'Repository-relative file', 'docker-compose.yml'],
+  };
+  const updateConditionFields = () => {
+    const field = conditionFields[conditionType.value];
+    document.getElementById('stage-condition-value-row').style.display = field ? '' : 'none';
+    document.getElementById('stage-condition-base-row').style.display = conditionType.value === 'changedFiles' ? '' : 'none';
+    if (field) {
+      document.getElementById('stage-condition-label').textContent = field[1];
+      conditionValue.placeholder = field[2];
+    }
+  };
+  conditionType.addEventListener('change', updateConditionFields);
+  updateConditionFields();
   const fail = (err) => { const m = document.getElementById('stage-msg'); m.textContent = err.message; m.className = 'msg err'; };
   const reload = async (nextEditing = null) => {
     const fresh = await api('./configurations');
@@ -304,6 +335,9 @@ function openCustomStages(sources, editingStage = null) {
       }
       else if (event.target.id === 'stage-save') {
         const scopeSelect = document.getElementById('stage-scope');
+        const type = conditionType.value;
+        const when = type ? { type, [conditionFields[type][0]]: conditionValue.value } : null;
+        if (type === 'changedFiles') when.base = conditionBase.value;
         await api('./configurations', { method: 'POST', body: JSON.stringify({ action: 'save-stage',
           stageScope: scopeSelect ? scopeSelect.value : (username ? 'user' : 'repository'),
           stage: {
@@ -317,6 +351,7 @@ function openCustomStages(sources, editingStage = null) {
             retryTargetId: document.getElementById('stage-retry').value || null,
             manualApproval: document.getElementById('stage-approval').checked,
             userInput: document.getElementById('stage-input').value,
+            when,
           } }) });
         await reload();
       }
@@ -328,12 +363,12 @@ async function openRunEditor() {
     const { run } = await api('./run');
     if (!run) throw new Error('There is no configured run to edit.');
     openModal('Edit active flow',
-      '<p class="muted">Edit instructions, criteria, and unfinished stages. Completed stages and their evidence are immutable. Changes apply before the next stage attempt.</p>' +
+      '<p class="muted">Edit instructions, criteria, and unfinished stages. Set "when" to null to remove a condition. Completed and skipped stages are immutable. Changes apply before the next stage attempt.</p>' +
       '<label class="setting">Ordered stages JSON<textarea class="txt json" id="run-stages" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="run-edit-save">Apply flow revision</button><span class="msg" id="run-edit-msg" aria-live="polite"></span></div></div>');
     document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion,
-      summary, requires, retryTargetId, manualApproval, userInput }) => ({
-      id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput,
+      summary, requires, retryTargetId, manualApproval, userInput, when }) => ({
+      id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput, when,
     })), null, 2);
     document.getElementById('run-edit-save').addEventListener('click', async () => {
       const message = document.getElementById('run-edit-msg');
@@ -360,15 +395,18 @@ function historyStage(stage) {
   if (!stage) return '<span class="muted">Not in this run</span>';
   const lastAttempt = stage.attempts.at(-1);
   const outcome = stage.status === 'pending' && !lastAttempt ? 'not reached' : stage.status;
-  const total = stage.durationMs == null ? 'duration unavailable'
+  const total = stage.durationMs == null ? (stage.status === 'skipped' && !stage.partialDuration ? 'not dispatched' : 'duration unavailable')
     : historyDuration(stage.durationMs) + (stage.partialDuration ? ' (partial)' : '');
   return '<strong>' + esc(stage.title) + '</strong><div class="detail">' + esc(outcome) +
-    (lastAttempt ? ' · last attempt: ' + esc(lastAttempt.outcome) : '') + ' · ' + esc(total) +
+    (lastAttempt && lastAttempt.outcome !== 'skipped' ? ' · last attempt: ' + esc(lastAttempt.outcome) : '') + ' · ' + esc(total) +
     ' · ' + stage.retries + ' ' + (stage.retries === 1 ? 'retry' : 'retries') + '</div>' +
+    (stage.when ? '<div class="detail">Run when: ' + esc(conditionLabel(stage.when)) + '</div>' : '') +
+    (stage.skipReason ? '<div class="detail">Skipped: ' + esc(stage.skipReason) + '</div>' : '') +
     (stage.attempts.length ? '<details><summary>Attempts and evidence</summary><ol>' + stage.attempts.map((attempt) =>
       '<li><div>' + esc(attempt.outcome) + (attempt.revision ? ' · flow revision ' + esc(attempt.revision) : '') +
       (attempt.startedAt ? ' · ' + esc(historyDuration(Math.max(0, Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)))) : '') +
-      (attempt.evidence ? '<div class="detail">' + esc(attempt.evidence) + '</div>' : '') + '</div></li>').join('') +
+      (attempt.outcome === 'skipped' && attempt.reason ? '<div class="detail">' + esc(attempt.reason) + '</div>' :
+        attempt.evidence ? '<div class="detail">' + esc(attempt.evidence) + '</div>' : '') + '</div></li>').join('') +
     '</ol></details>' : stage.evidence ? '<div class="detail">' + esc(stage.evidence) + '</div>' : '');
 }
 function historyRunInfo(run, replayDisabled) {

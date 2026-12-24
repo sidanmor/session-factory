@@ -773,6 +773,67 @@ test("configured run pins stages and advances only on a matching evidence report
         assert.deepEqual(configuredRunHistory(state).map((run) => run.id),
             Array.from({ length: 50 }, (_, i) => `run-${50 - i}`));
     });
+test("false conditions skip without dispatch, advance to a runnable stage, and finish when none remain", () => {
+    const when = { type: "env", name: "RUN_CHECKS" };
+    const [first, second] = config.stages;
+    const final = { ...first, id: "final-check", when };
+    let state = startConfiguredRun(null, { ...config, stages: [{ ...first, when }, second, final] },
+        { runId: "conditional", attemptId: "start" });
+    assert.equal(state.run.stages[0].dispatchState, "ready");
+    assert.deepEqual(state.run.stages[0].when, when);
+    assert.equal(prepareConfiguredStage(state, "unchecked"), state);
+
+    const reason = "Environment variable RUN_CHECKS is not set.";
+    state = prepareConfiguredStage(state, "never-sent", undefined, reason);
+    assert.equal(state.run.stages[0].status, "skipped");
+    assert.equal(state.run.stages[0].attempt, 0);
+    assert.equal(state.run.stages[0].attemptId, null);
+    assert.equal(state.run.stages[0].skipReason, reason);
+    assert.equal(state.run.currentStageId, second.id);
+    assert.throws(() => editConfiguredRun(state, [second, final]), /including skipped stages/);
+    assert.throws(() => completeConfiguredStage(state, { stageId: first.id, attemptId: "never-sent", evidence: "Passed" }),
+        /does not match/);
+
+    state = prepareConfiguredStage(state, "run");
+    assert.match(configuredStagePrompt(state.run, state.run.stages[1]), /Investigate \(skipped\)/i);
+    state = completeConfiguredStage(state, { stageId: second.id, attemptId: "run", evidence: "Implemented and verified." });
+    state = prepareConfiguredStage(state, "also-never-sent", undefined, reason);
+    assert.equal(state.run.status, "completed");
+    assert.equal(state.run.currentStageId, null);
+    assert.deepEqual(state.run.stages.map((stage) => stage.status), ["skipped", "done", "skipped"]);
+});
+
+test("a retry reevaluates a previously skipped stage and preserves the skip record", () => {
+    const when = { type: "file", path: "dev.yml" };
+    const [first, second] = config.stages;
+    let state = startConfiguredRun(null, { ...config, stages: [{ ...first, when }, { ...second, retryTargetId: first.id }] },
+        { runId: "retry", attemptId: "start" });
+    state = prepareConfiguredStage(state, "skip", undefined, "Repository file dev.yml does not exist.");
+    state = prepareConfiguredStage(state, "run");
+    state = failConfiguredStage(state, { stageId: second.id, attemptId: "run", evidence: "Dev config needed." });
+    assert.equal(state.run.currentStageId, first.id);
+    assert.equal(state.run.stages[0].skipReason, undefined);
+    assert.equal(prepareConfiguredStage(state, "unchecked"), state);
+    state = prepareConfiguredStage(state, "retry-attempt", undefined, null);
+    const stage = state.run.stages[0];
+    assert.equal(stage.dispatchState, "sending");
+    assert.equal(stage.attempt, 1);
+    assert.equal(stage.attemptHistory[0].outcome, "skipped");
+    assert.match(stage.attemptHistory[0].reason, /dev.yml/);
+});
+
+test("skipping a stage does not bypass a following manual gate", () => {
+    const [first, second] = config.stages;
+    const when = { type: "env", name: "RUN_CHECKS" };
+    const gate = { ...second, manualApproval: true };
+    const ids = { runId: "gate-run", attemptId: "start" };
+    assert.throws(() => startConfiguredRun(null, { ...config, stages: [{ ...gate, when }] }, ids), /approval gates cannot/);
+    let state = startConfiguredRun(null, { ...config, stages: [{ ...first, when }, gate] }, ids);
+    state = prepareConfiguredStage(state, "skip", undefined, "Environment variable RUN_CHECKS is not set.");
+    assert.equal(state.run.status, "awaiting_approval");
+    assert.equal(state.run.currentStageId, gate.id);
+    assert.equal(approveConfiguredStage(state, "approved").run.status, "completed");
+});
 
 test("catalog selection enforces prerequisites and preserves catalog retry routes", () => {
     assert.throws(() => buildCatalogStages(["test-env-validation"]), /requires Test env deployment/);

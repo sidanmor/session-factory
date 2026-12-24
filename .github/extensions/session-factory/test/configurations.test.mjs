@@ -177,6 +177,7 @@ test("without a repository file the built-in Default flow is the default", async
 test("repository configurations, shared custom stages and the default are saved in the repository file", async () => {
     const { root, personalFile } = await tempRepo();
     const options = { repoRoot: root, personalFile, scope: "repository" };
+    const when = { type: "changedFiles", glob: "src/**", base: "origin/master" };
     try {
         const devDeploy = await saveCustomStage({
             title: "Dev env deployment",
@@ -184,6 +185,7 @@ test("repository configurations, shared custom stages and the default are saved 
             completionCriterion: "The dev deployment is healthy.",
             after: "automated-checks",
             userInput: "Which dev environment?",
+            when,
         }, options);
         assert.equal(devDeploy.id, "custom-dev-env-deployment");
         const devValidate = await saveCustomStage({
@@ -204,6 +206,7 @@ test("repository configurations, shared custom stages and the default are saved 
         assert.equal(file.version, 1);
         assert.equal(file.defaultConfigurationId, saved.id);
         assert.equal(file.customStages.length, 2);
+        assert.deepEqual(file.customStages[0].when, when);
         assert.deepEqual(file.configurations[0].stageIds, saved.stageIds);
         assert.equal(file.configurations[0].stages, undefined);
         assert.deepEqual(await loadConfigurations(personalFile), []);
@@ -217,6 +220,9 @@ test("repository configurations, shared custom stages and the default are saved 
         const validation = pinned.stages.find((stage) => stage.id === devValidate.id);
         assert.equal(validation.retryTargetId, devDeploy.id);
         assert.equal(pinned.stages.find((stage) => stage.id === devDeploy.id).userInput, "Which dev environment?");
+        assert.deepEqual(pinned.stages.find((stage) => stage.id === devDeploy.id).when, when);
+        await saveCustomStage({ ...devDeploy, when: null }, options);
+        assert.equal((await findConfiguration(saved.id, options)).stages.find((stage) => stage.id === devDeploy.id).when, undefined);
 
         await assert.rejects(deleteCustomStage(devDeploy.id, options), /Remove this stage from Repo flow/);
         await assert.rejects(saveCustomStage({ ...devDeploy, after: "nowhere" }, options), /unknown stage/);

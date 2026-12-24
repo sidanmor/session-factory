@@ -244,7 +244,9 @@ function toPostmortem(scope, summary) {
         event(run.createdAt, `${prefix}Configured run started`);
         for (const stage of run.stages) {
             for (const attempt of stage.attemptHistory ?? []) {
-                event(attempt.completedAt, `${prefix}${stage.title} (attempt ${attempt.attempt}): ${attempt.outcome}`);
+                event(attempt.completedAt, attempt.outcome === "skipped"
+                    ? `${prefix}${stage.title}: skipped${attempt.reason ? ` — ${attempt.reason}` : ""}`
+                    : `${prefix}${stage.title} (attempt ${attempt.attempt}): ${attempt.outcome}`);
             }
         }
         for (const retry of run.retryHistory ?? []) {
