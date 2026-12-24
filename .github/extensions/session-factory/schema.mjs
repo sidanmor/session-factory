@@ -148,6 +148,16 @@ function cleanSteps(steps, repairs, label) {
             repairs.push(`${label}[${i}] status ${JSON.stringify(step.status)} reset to "pending".`);
             step.status = "pending";
         }
+        if (step.signals !== undefined) {
+            const valid = Array.isArray(step.signals)
+                ? step.signals.filter((x) => isObject(x) && typeof x.kind === "string" && x.kind && typeof x.at === "string")
+                : [];
+            if (!Array.isArray(step.signals) || valid.length !== step.signals.length) {
+                repairs.push(`${label}[${i}] malformed completion signals dropped.`);
+            }
+            if (valid.length) step.signals = valid;
+            else delete step.signals;
+        }
         kept.push(step);
     }
     return kept;

@@ -22,7 +22,21 @@ function stepMeta(st) {
   if (st.children?.length) bits.push(st.children.length + ' nested session' + (st.children.length === 1 ? '' : 's'));
   if (waitingOnChild(st)) bits.push('<span class="badge waiting">waiting on child</span>');
   if ((st.idleTurns || 0) >= 3 && st.status === 'active') bits.push('<span class="badge stalled">stalled</span>');
+  const chip = looksDoneChip(st);
+  if (chip) bits.push(chip);
   return bits.length ? '<div class="meta">' + bits.join('<span>·</span>') + '</div>' : '';
+}
+// Non-binding completion hint: the extension never marks a step done. The chip
+// only sends a [Session Flow] Verify request; it hides once clicked until a
+// newer signal arrives.
+const SIGNAL_LABELS = { tests: 'tests passed', push: 'pushed', 'pr-created': 'PR opened', 'pr-merged': 'PR merged' };
+const confirmedSignals = new Set();
+function signalKey(st) { return st.number + '@' + (st.signals?.at(-1)?.at || ''); }
+function signalSummary(st) { return (st.signals || []).map((x) => SIGNAL_LABELS[x.kind] || x.kind).join(', '); }
+function looksDoneChip(st) {
+  if (st.status !== 'active' || !st.signals?.length || confirmedSignals.has(signalKey(st))) return '';
+  return '<button class="btn chip-done" data-ask="verify" data-ask-step="' + st.number + '" data-signal-key="' + esc(signalKey(st)) +
+    '" title="Signals: ' + esc(signalSummary(st)) + '. Asks Copilot to verify; the step is not marked done automatically.">✓ Looks done — confirm?</button>';
 }
 function stepDetail(st) {
   return (st.evidence ? '<div class="detail">Evidence: ' + esc(st.evidence) + '</div>' : '') +

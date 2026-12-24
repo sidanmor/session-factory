@@ -36,6 +36,9 @@ with `mission_flow_get` first.
 **Stalled steps.** If the reminder says the active step is stalled (several turns without a plan
 update), finish it and mark it done with evidence, mark it `blocked` with a note, or revise the
 plan. Don't just re-mark it active to silence the alert.
+**Completion signals.** If the reminder lists completion signals for the active step (tests
+passed, push, PR opened/merged), treat them as a hint only: check the step's actual outcome and
+mark it done with evidence if verified; otherwise keep working. Never mark done on signals alone.
 
 ## Automatic mode
 

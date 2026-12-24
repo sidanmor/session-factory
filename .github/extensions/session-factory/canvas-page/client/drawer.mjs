@@ -37,6 +37,8 @@ function paintDrawerInfo() {
   if (st.reply) kv.push(['Last reply', esc(st.reply.text) + ' <span class="muted">' + esc(time(st.reply.at)) + '</span>']);
   if (st.evidence) kv.push(['Evidence', esc(st.evidence)]);
   if (st.note) kv.push(['Note', esc(st.note)]);
+  if (st.signals?.length) kv.push(['Completion signals', st.signals.map((x) => esc(SIGNAL_LABELS[x.kind] || x.kind) + ' <code>' + esc(x.detail || '') + '</code> <span class="muted">' + esc(time(x.at)) + '</span>').join('<br>') +
+    (st.status === 'active' ? '<div class="muted">Hints only — use Verify this step to confirm.</div>' : '')]);
   const commitLinks = (sha) => '<code>' + esc(sha) + '</code>';
   const kids = (st.children || []).map((c) => {
     const x = childInfo(c);
@@ -89,6 +91,7 @@ async function ask(action, step, button) {
   try {
     await api('./ask', { method: 'POST', body: JSON.stringify({ action, step: Number(step) }) });
     if (button) button.textContent = 'Sent ✓';
+    if (button?.dataset.signalKey) confirmedSignals.add(button.dataset.signalKey);
   } catch (e) {
     if (button) { button.textContent = 'Failed: ' + e.message; button.disabled = false; }
   }

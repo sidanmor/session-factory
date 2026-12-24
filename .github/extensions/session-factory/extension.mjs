@@ -56,6 +56,7 @@ import {
     recordConfiguredRollback,
     recordReply,
     recordToolActivity,
+    recordCompletionSignals,
     recordTurnEnd,
     recoverConfiguredRun,
     resolveConfiguredRunSuggestion,
@@ -87,7 +88,7 @@ import {
     SUPERVISOR_MODES, SUPERVISOR_PREFIX, supervisorSnapshot,
 } from "./supervisor.mjs";
 import { renderPage } from "./canvas-page.mjs";
-import { extractActivity, hasActivity } from "./activity.mjs";
+import { detectCompletionSignals, extractActivity, hasActivity } from "./activity.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
 import {
     deleteConfiguration,
@@ -1187,6 +1188,13 @@ session.on("tool.execution_complete", (event) => {
         resultText,
     });
     if (hasActivity(activity)) recordOnActiveStep((cur) => recordToolActivity(cur, activity));
+    const signals = detectCompletionSignals({
+        toolName: call.toolName,
+        command: call.command,
+        success: data.success,
+        resultText,
+    });
+    if (signals.length) recordOnActiveStep((cur) => recordCompletionSignals(cur, signals));
 });
 session.on("assistant.message", (event) => {
     if (event.agentId) return;

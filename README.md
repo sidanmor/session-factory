@@ -15,7 +15,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/schema.mjs` | `mission-flow.json` schema version, migration chain and structural validation. |
 | `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, decision timeout, default view and default flow). |
 | `.github/extensions/session-factory/decisions.mjs` | Validates and submits explicit default choices for eligible agent-initiated forms. |
-| `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events. |
+| `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events, and detects completion signals (tests passed, push, PR opened/merged). |
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
 | `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
 | `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
@@ -133,6 +133,16 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
 - **Stalled-step alerts.** When the active step goes 3 completed turns without a plan update, the
   canvas shows a banner (with Continue/Verify buttons) and the per-prompt reminder asks the agent
   to finish it, mark it blocked, or revise the plan.
+- **Completion suggestions.** While a step is active, the extension watches finished tool calls
+  for completion signals: a test command that succeeded (`npm test`, `node --test`, `pytest`,
+  `go test`, `dotnet test`, …, with exit code 0 and no failure counts), a successful `git push`,
+  a PR opened (`gh pr create` or `create_pull_request` returning a pull URL), or `gh pr merge`
+  (not `--auto`/`--disable-auto`, which only toggle auto-merge).
+  A later failing run of the same kind withdraws that signal. The active step then shows a
+  non-binding **✓ Looks done — confirm?** chip (signals are listed in step details), and the
+  per-prompt reminder adds a hint that the step may be done but must be verified. Clicking the
+  chip sends the `[Session Flow] Verify step N` request. The extension **never** marks a step done
+  by itself; signals are cleared when the step leaves active and are not kept in archived missions.
 - **Templates.** *Templates* lists built-in plans (Bug fix, Feature + PR, Investigation, Refactor)
   and your own, saved from the current plan to `artifacts/templates.json`. Applying one when a
   plan exists starts a new mission and archives the current one.

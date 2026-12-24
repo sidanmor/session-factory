@@ -42,6 +42,7 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .notice { border-color: color-mix(in srgb, var(--active) 40%, transparent); background: color-mix(in srgb, var(--active) 7%, transparent); }
   .notice.link { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
   .stalled { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button.btn.chip-done { height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; color: var(--ok); border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
   .activity { font-size: 12px; margin: 0; padding-left: 0; list-style: none; }
   .activity li { padding: 3px 0; display: block; border: 0; }
   .kind { display: inline-block; min-width: 44px; margin: 0 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; text-align: center; color: var(--muted); background: var(--surface); }
