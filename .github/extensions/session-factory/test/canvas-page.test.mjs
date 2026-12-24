@@ -14,7 +14,7 @@ function fakeElement(doc, id, dataset = {}) {
     const listeners = {};
     return {
         id, dataset, hidden: false, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
-        attributes: {},
+        attributes: {}, style: {},
         setAttribute(name, value) { this.attributes[name] = String(value); },
         getAttribute(name) { return this.attributes[name] ?? null; },
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
@@ -279,7 +279,10 @@ test("Session Factory opens history, compares runs and replays the selected sour
     const stage = { id: "build", title: "Build", status: "done", durationMs: 12000, retries: 1,
         attempts: [{ outcome: "completed", evidence: "<passed>" }] };
     const first = { id: "first", configurationName: "Feature", status: "completed", canReplay: true, stages: [stage] };
-    const second = { ...first, id: "second", status: "stopped", stages: [{ ...stage, id: "test" }] };
+    const reason = "Branch <main> does not match release/*.";
+    const skipped = { id: stage.id, title: stage.title, status: "skipped", retries: 0, durationMs: null,
+        when: { type: "branch", glob: "release/*" }, skipReason: reason, attempts: [{ outcome: "skipped", reason }] };
+    const second = { ...first, id: "second", stages: [skipped, { ...stage, id: "test" }] };
     const page = await bootCanvas({ state: stateOf(plan(), { defaultScope: "factory" }),
         runHistory: { runs: [first, second], active: false } });
     const root = page.el("root");
@@ -296,10 +299,36 @@ test("Session Factory opens history, compares runs and replays the selected sour
     comparison.fire("change");
     assert.match(result.innerHTML, /Configured run comparison/);
     assert.match(result.innerHTML, /Not in this run/);
+    assert.match(result.innerHTML, /skipped · not dispatched · 0 retries/);
+    assert.match(result.innerHTML, /Run when: the branch matches release\/\*/);
+    assert.match(result.innerHTML, /Skipped: Branch &lt;main&gt; does not match/);
     result.fire("click", { target: fakeTarget(result, "[data-replay-run]", { replayRun: second.id }) });
     await flush();
     assert.deepEqual(page.requests.find((r) => r.path === "./run" && r.method === "POST")?.body,
         { action: "replay", runId: second.id });
+});
+
+test("the split custom-stage editor submits a condition and the graph escapes its skip reason", async () => {
+    const { el, evaluate, requests } = await bootCanvas({ state: stateOf(plan()) });
+    evaluate("openCustomStages({ repository: { file: '.github/session-factory.json' }, stageCatalog: [] })");
+    assert.match(el("modal-body").innerHTML, /Run when<select id="stage-condition">/);
+    assert.equal(el("stage-condition-base-row").style.display, "none");
+    el("stage-condition").value = "changedFiles";
+    el("stage-condition").fire("change");
+    assert.equal(el("stage-condition-base-row").style.display, "");
+    el("stage-condition-value").value = "src/**/*.ts";
+    el("stage-condition-base").value = "origin/master";
+    await el("modal-body").onclick({ target: el("stage-save") });
+    assert.deepEqual(requests.find((r) => r.path === "./configurations" && r.method === "POST").body.stage.when,
+        { type: "changedFiles", glob: "src/**/*.ts", base: "origin/master" });
+
+    const graph = evaluate(`configuredGraph([
+        { id: 'build', title: 'Build', status: 'skipped', skipReason: '<missing>' },
+        { id: 'test', title: 'Test', status: 'active' }
+    ])`);
+    assert.match(graph, /class="wf-node skipped"/);
+    assert.match(graph, /Skipped: &lt;missing&gt;/);
+    assert.equal(graph.match(/class="wf-edge done"/g).length, 2);
 });
 
 test("the client script boots, polls ./state with the token and renders the current mission escaped", async () => {

@@ -13,6 +13,7 @@ import {
     isReadOnlyState,
     loadState,
     loadStateDetailed,
+    prepareConfiguredStage,
     recordPrompt,
     replayConfiguredRun,
     saveState,
@@ -20,6 +21,7 @@ import {
     startConfiguredRun,
     stopConfiguredRun,
     summarize,
+    summarizeConfiguredRunHistory,
     updateStep,
 } from "../store.mjs";
 
@@ -128,6 +130,38 @@ test("configured run history, revisions, evidence and replay provenance round-tr
         assert.equal(original.stages[0].attemptHistory[0].revision, 1);
         const again = replayConfiguredRun(loaded.state, "original", { runId: "again", attemptId: "three" }, NOW);
         assert.equal(again.run.stages[0].instructions, stage.instructions);
+    });
+});
+
+test("conditional stages and skips survive disk validation, history summarization and replay", async () => {
+    const when = { type: "env", name: "RUN_BUILD" };
+    const stage = { id: "build", title: "Build", instructions: "Build", completionCriterion: "Passed", when };
+    const reason = "Environment variable RUN_BUILD is not set.";
+    const initial = startConfiguredRun(null, { id: "config", name: "Feature", stages: [stage] },
+        { runId: "original", attemptId: "one" }, NOW);
+    const skipped = prepareConfiguredStage(initial, "one", NOW, reason);
+    assert.equal(skipped.runHistory.length, 1);
+
+    await withDir(async (_dir, file) => {
+        await saveState(file, skipped);
+        const loaded = await loadStateDetailed(file);
+        assert.equal(loaded.status, "ok");
+        assert.deepEqual(validateState(loaded.state, NOW).repairs, []);
+        const [original] = loaded.state.runHistory;
+        assert.deepEqual(original.pinnedStages[0].when, when);
+        assert.equal(original.stages[0].skipReason, reason);
+        const [run] = summarizeConfiguredRunHistory(loaded.state);
+        assert.deepEqual(run.stages[0], {
+            id: stage.id, title: stage.title, status: "skipped", when, skipReason: reason, evidence: null,
+            attempts: [{ outcome: "skipped", reason, revision: 1, completedAt: NOW }],
+            durationMs: null, retries: 0, partialDuration: false,
+        });
+
+        const replay = replayConfiguredRun(loaded.state, "original", { runId: "replay", attemptId: "two" }, NOW);
+        assert.deepEqual(replay.run.stages[0].when, when);
+        assert.equal(replay.run.stages[0].dispatchState, "ready");
+        assert.deepEqual(replay.run.stages[0].attemptHistory, []);
+        assert.equal(prepareConfiguredStage(replay, "two", NOW, null).run.stages[0].dispatchState, "sending");
     });
 });
 

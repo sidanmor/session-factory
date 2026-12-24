@@ -37,7 +37,8 @@ function runRevisionHistory(run) {
       const current = after.get(stage.id);
       if (!current) changes.push('Removed ' + stage.title);
       else if (stage.title !== current.title || stage.instructions !== current.instructions ||
-          stage.completionCriterion !== current.completionCriterion) changes.push('Updated ' + current.title);
+          stage.completionCriterion !== current.completionCriterion ||
+          JSON.stringify(stage.when ?? null) !== JSON.stringify(current.when ?? null)) changes.push('Updated ' + current.title);
     }
     for (const stage of next.stages) if (!before.has(stage.id)) changes.push('Added ' + stage.title);
     if (entry.stages.map((stage) => stage.id).join('|') !== next.stages.map((stage) => stage.id).join('|') &&
@@ -75,7 +76,9 @@ function runPanel(run) {
     ? '<div class="notice"><strong>Suggested flow edit</strong><div class="detail">The agent proposed ' + run.suggestion.stages.length +
       ' stages. This does not affect the run until approved.</div><ol>' + run.suggestion.stages.map((stage) =>
         '<li><div><strong>' + esc(stage.title) + '</strong><div class="detail">' + esc(stage.instructions) +
-        '</div><div class="detail">Done when: ' + esc(stage.completionCriterion) + '</div></div></li>').join('') +
+        '</div><div class="detail">Done when: ' + esc(stage.completionCriterion) + '</div>' +
+        (stage.when !== undefined ? '<div class="detail">Run when: ' +
+          esc(stage.when ? conditionLabel(stage.when) : 'always') + '</div>' : '') + '</div></li>').join('') +
       '</ol><button class="btn primary" data-run-action="accept-suggestion">Approve</button> ' +
       '<button class="btn" data-run-action="reject-suggestion">Reject</button></div>' : '';
   return '<section class="summary"><div class="run-head"><h2>' + esc(run.configurationName) +

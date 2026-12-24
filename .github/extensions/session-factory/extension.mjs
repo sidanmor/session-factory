@@ -97,6 +97,7 @@ import {
     SUPERVISOR_MODES, SUPERVISOR_PREFIX, supervisorSnapshot,
 } from "./supervisor.mjs";
 import { renderPage } from "./canvas-page.mjs";
+import { evaluateStageCondition } from "./stage-conditions.mjs";
 import { detectCompletionSignals, extractActivity, hasActivity } from "./activity.mjs";
 import { createGitHubStatusCache } from "./github-status.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
@@ -138,7 +139,7 @@ const ASK_ACTIONS = {
 let session; // assigned once joinSession resolves
 let recommendedOption;
 const servers = new Map(); // canvas instanceId -> { server, url }
-let lastWorkingDirectory = null; // session working directory reported by the canvas host
+let lastWorkingDirectory = null; // session working directory reported by the host
 let activeRunMessageId = null;
 let lastRootAssistantMessageId = null;
 let autopilotStopped = false;
@@ -464,6 +465,18 @@ const tools = [
                             title: { type: "string" },
                             instructions: { type: "string" },
                             completionCriterion: { type: "string" },
+                            when: {
+                                description: "Optional dispatch condition. Omit to keep the existing condition; null removes it.",
+                                type: ["object", "null"],
+                                properties: {
+                                    type: { type: "string", enum: ["changedFiles", "branch", "env", "file"] },
+                                    base: { type: "string" },
+                                    glob: { type: "string" },
+                                    name: { type: "string" },
+                                    path: { type: "string" },
+                                },
+                                required: ["type"],
+                            },
                         },
                         required: ["id", "title", "instructions", "completionCriterion"],
                     },
@@ -585,16 +598,39 @@ function stagePromptFor(state, stage) {
     return configuredStagePrompt(state.run, stage, { prefix: RUN_PREFIX, mission: state.run.mission ?? "" });
 }
 
-async function dispatchConfiguredStage(s, attemptId = randomUUID(), { alreadyPrepared = false } = {}) {
+async function dispatchConfiguredStage(s, attemptId = randomUUID(), { preparedRunId } = {}) {
     const ws = workspaceOrNull(s);
     if (!ws || dispatchingAttempts.has(attemptId)) return;
     dispatchingAttempts.add(attemptId);
     runDispatchPending = true;
     let prepared;
+    let skipped;
+    let runId = preparedRunId;
     try {
-        prepared = await withState(ws, (cur) => alreadyPrepared
-            ? cur
-            : prepareConfiguredStage(cur, attemptId));
+        do {
+            skipped = false;
+            prepared = await withState(ws, async (cur) => {
+                const run = cur?.run;
+                const stage = run?.stages?.find((item) => item.id === run.currentStageId);
+                if (run?.status !== "running" || stage?.dispatchState !== "ready" || (runId && run.id !== runId)) return cur;
+                if (preparedRunId && !stage.when) return cur;
+                runId = run.id;
+                let result;
+                if (stage.when) {
+                    try {
+                        const repoRoot = stage.when.type === "env" ? null
+                            : await findRepoRoot(lastWorkingDirectory ?? s.workingDirectory ?? process.cwd());
+                        result = await evaluateStageCondition(stage.when, { repoRoot });
+                    } catch (err) {
+                        const reason = `Could not evaluate condition for ${stage.title}: ${err.message}`;
+                        return pauseConfiguredRun(cur, reason);
+                    }
+                }
+                skipped = Boolean(result);
+                return prepareConfiguredStage(cur, attemptId, undefined, result);
+            });
+            preparedRunId = undefined;
+        } while (skipped && prepared.run.status === "running");
         const run = prepared?.run;
         const stage = run?.stages?.find((item) => item.id === run.currentStageId);
         if (!run || run.status !== "running" || !stage || stage.attemptId !== attemptId || stage.dispatchState !== "sending") return;
@@ -987,8 +1023,8 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                         if (!run) return sendJson(400, { error: "There is no configured run to save." });
                         const configuration = await saveConfiguration({
                             name: body.name,
-                            stages: run.stages.map(({ id, title, instructions, completionCriterion }) => ({
-                                id, title, instructions, completionCriterion,
+                            stages: run.stages.map(({ id, title, instructions, completionCriterion, when }) => ({
+                                id, title, instructions, completionCriterion, when,
                             })),
                         }, { repoRoot: await getRepoRoot() });
                         return sendJson(200, { configuration });
@@ -999,7 +1035,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     if (userError(err)) return;
                     throw err;
                 }
-                if (dispatchAttemptId) await dispatchConfiguredStage(live, dispatchAttemptId, { alreadyPrepared: true });
+                if (dispatchAttemptId) await dispatchConfiguredStage(live, dispatchAttemptId, { preparedRunId: next.run.id });
                 const latest = dispatchAttemptId ? await loadState(missionFilePath(ws)) : next;
                 return sendJson(200, summarize(latest));
             }
@@ -1189,6 +1225,7 @@ session = await joinSession({
     hooks: {
         handlers: {
             onUserPromptSubmitted: async (input) => {
+                if (input.workingDirectory) lastWorkingDirectory = input.workingDirectory;
                 supervisorEpoch++;
                 supervisorConfiguredTurn = false;
                 const reminder = await trackPrompt(input.prompt);

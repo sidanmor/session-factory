@@ -10,6 +10,8 @@
 // - `schemaVersion` drives the migration chain and the read-only-on-newer rule.
 //   Files without it are schema 0 (no `version` either) or schema 1.
 
+import { normalizeStageCondition } from "./stage-conditions.mjs";
+
 export const STATE_VERSION = 1;
 export const SCHEMA_VERSION = 2;
 export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"];
@@ -216,7 +218,16 @@ function isPinnedStage(stage) {
         && (stage.requires === undefined || (Array.isArray(stage.requires) && stage.requires.every((id) => typeof id === "string")))
         && (stage.manualApproval === undefined || typeof stage.manualApproval === "boolean")
         && (stage.retryTargetId == null || typeof stage.retryTargetId === "string")
-        && (stage.userInput == null || typeof stage.userInput === "string");
+        && (stage.userInput == null || typeof stage.userInput === "string")
+        && hasValidPinnedCondition(stage);
+}
+
+function hasValidPinnedCondition(stage) {
+    try {
+        return !normalizeStageCondition(stage.when) || !stage.manualApproval;
+    } catch {
+        return false;
+    }
 }
 
 function hasValidPinnedStages(stages) {
@@ -236,6 +247,7 @@ function cleanRunStages(stages, repairs, label) {
     return kept.map((stage) => {
         const attempts = Array.isArray(stage.attemptHistory) ? stage.attemptHistory.filter((attempt) =>
             isObject(attempt) && typeof attempt.outcome === "string"
+            && (attempt.outcome !== "skipped" || (typeof attempt.reason === "string" && !!attempt.reason.trim()))
             && (attempt.startedAt === undefined || Number.isFinite(Date.parse(attempt.startedAt)))
             && (attempt.completedAt === undefined || Number.isFinite(Date.parse(attempt.completedAt)))
             && (attempt.revision === undefined || (Number.isInteger(attempt.revision) && attempt.revision > 0))) : [];

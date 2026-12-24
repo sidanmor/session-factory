@@ -5,6 +5,7 @@
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getCatalogStage, isRemovedStageId } from "./stage-catalog.mjs";
+import { normalizeStageCondition } from "./stage-conditions.mjs";
 import {
     MAX_ACTIVITY,
     MAX_ESTIMATE_MINUTES,
@@ -629,11 +630,21 @@ function normalizeRunStages(stages) {
             if (Array.isArray(raw?.requires) && raw.requires.length) custom.requires = raw.requires.map(String);
             if (raw?.manualApproval === true) custom.manualApproval = true;
         }
+        let when;
+        try {
+            when = normalizeStageCondition(raw?.when);
+        } catch (err) {
+            throw new MissionFlowError(`${title}: ${err.message}`);
+        }
+        if (when && (catalog?.manualApproval || custom.manualApproval)) {
+            throw new MissionFlowError(`${title}: Manual approval gates cannot have a stage condition.`);
+        }
         return {
             id,
             title,
             instructions,
             completionCriterion,
+            ...(raw?.when !== undefined ? { when } : {}),
             ...(catalog ? {
                 catalogId: catalog.id,
                 summary: catalog.summary,
@@ -676,9 +687,9 @@ function stepForRunStage(state, stage) {
 
 function stageDefinition(stage) {
     const { id, title, instructions, completionCriterion, catalogId,
-        summary, requires, retryTargetId, manualApproval } = stage;
+        summary, requires, retryTargetId, manualApproval, when } = stage;
     return { id, title, instructions, completionCriterion, catalogId, summary,
-        requires, retryTargetId, manualApproval, userInput: stageUserInput(stage) };
+        requires, retryTargetId, manualApproval, userInput: stageUserInput(stage), ...(when !== undefined ? { when } : {}) };
 }
 
 function terminalRun(run) {
@@ -696,7 +707,8 @@ export function configuredRunHistory(state) {
 
 export function configuredStageRetries(stage) {
     const attempts = Number.isSafeInteger(stage.attempt) ? stage.attempt : 0;
-    return Math.max(0, attempts - 1, (stage.attemptHistory?.length ?? 0) - 1);
+    const recordedAttempts = stage.attemptHistory?.filter(({ outcome }) => outcome !== "skipped").length ?? 0;
+    return Math.max(0, attempts - 1, recordedAttempts - 1);
 }
 
 function archiveConfiguredRun(state) {
@@ -738,11 +750,13 @@ export function summarizeConfiguredRunHistory(state) {
                 title: stage.title,
                 status: stage.status,
                 evidence: stage.evidence,
+                when: stage.when,
+                skipReason: stage.skipReason,
                 attempts,
                 retries: configuredStageRetries(stage),
                 durationMs: timed.length ? timed.reduce((total, attempt) =>
                     total + Math.max(0, Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)), 0) : null,
-                partialDuration: timed.length < Math.max(stage.attempt, attempts.length),
+                partialDuration: timed.length < Math.max(stage.attempt, attempts.filter(({ outcome }) => outcome !== "skipped").length),
             };
         }),
     }));
@@ -809,11 +823,33 @@ function startPinnedRun(prev, configuration, stages, { mission, runId, attemptId
 }
 
 /** Prepare and durably record a stage attempt before sending it to the agent. */
-export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOString()) {
+export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOString(), conditionResult) {
     if (!prev?.run || prev.run.status !== "running") return prev;
+    const current = prev.run.stages.find((item) => item.id === prev.run.currentStageId);
+    if (!current || current.status !== "active" || current.dispatchState !== "ready") return prev;
+    if (current.when && conditionResult === undefined) return prev;
     const state = clone(prev);
-    const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
-    if (!stage || stage.status !== "active" || stage.dispatchState !== "ready") return prev;
+    const stage = state.run.stages.find((item) => item.id === current.id);
+    if (current.when && conditionResult) {
+        const reason = oneLine(conditionResult, 500);
+        stage.status = "skipped";
+        stage.skipReason = reason;
+        stage.dispatchState = "completed";
+        stage.completedAt = now;
+        stage.attemptId = null;
+        stage.attemptHistory ??= [];
+        stage.attemptHistory.push({ outcome: "skipped", reason, revision: state.run.revision, completedAt: now });
+        const step = stepForRunStage(state, stage);
+        if (step) {
+            step.status = "skipped";
+            step.note = reason;
+            step.finishedAt = now;
+            step.updatedAt = now;
+        }
+        advanceConfiguredRun(state, stage, now);
+        touchRun(state, `Skipped ${stage.title}: ${reason}`, now);
+        return terminalRun(state.run) ? archiveConfiguredRun(state) : state;
+    }
     stage.attempt += 1;
     stage.attemptId = String(attemptId ?? "");
     if (!stage.attemptId) throw new MissionFlowError("A stage attempt ID is required.");
@@ -856,10 +892,12 @@ export function configuredStagePrompt(run, stage, { prefix = "[Session Factory r
         const source = run.stages.find((item) => item.id === retry.fromStageId);
         lines.push(`Failure evidence from ${source?.title ?? retry.fromStageId}: ${retry.evidence}`);
     }
-    if (!run.stages.some((item) => item.status === "done")) {
+    if (!run.stages.some((item) => item.attemptHistory?.some(({ outcome }) => outcome === "completed") ||
+        (item.status === "done" && item.dispatchState !== "approved"))) {
         const flow = run.stages.map((item, index) => {
             const target = run.stages.find((other) => other.id === item.retryTargetId);
             const notes = [
+                item.status === "skipped" ? "skipped" : item.when ? "conditional" : "",
                 item.manualApproval ? "waits for user approval" : "",
                 target ? `on failure returns to ${target.title}` : "",
             ].filter(Boolean).join("; ");
@@ -1041,6 +1079,12 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
         flowStep.finishedAt = now;
         flowStep.updatedAt = now;
     }
+    advanceConfiguredRun(state, stage, now);
+    touchRun(state, `Stage completed: ${stage.title}`, now);
+    return terminalRun(state.run) ? archiveConfiguredRun(state) : state;
+}
+
+function advanceConfiguredRun(state, stage, now) {
     const next = state.run.stages.find((item) => item.status === "pending");
     if (next) {
         next.status = "active";
@@ -1070,8 +1114,6 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
         delete state.run.productionRetry;
     }
     state.run.updatedAt = now;
-    touchRun(state, `Stage completed: ${stage.title}`, now);
-    return terminalRun(state.run) ? archiveConfiguredRun(state) : state;
 }
 
 export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now = new Date().toISOString()) {
@@ -1120,8 +1162,10 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
         item.attemptId = null;
         item.evidence = null;
         item.completedAt = null;
+        delete item.skipReason;
         const flowStep = stepForRunStage(state, item);
         if (flowStep) {
+            if (flowStep.status === "skipped") delete flowStep.note;
             flowStep.status = index === retryIndex ? "active" : "pending";
             flowStep.evidence = null;
             flowStep.startedAt = index === retryIndex ? now : null;
@@ -1173,32 +1217,11 @@ export function approveConfiguredStage(prev, attemptId, now = new Date().toISOSt
         flowStep.finishedAt = now;
         flowStep.updatedAt = now;
     }
-    const next = state.run.stages.find((item) => item.status === "pending");
     state.run.pendingApproval = null;
-    if (!next) {
-        state.run.status = "completed";
-        state.run.currentStageId = null;
-        state.run.completedAt = now;
-        state.run.updatedAt = now;
-        touchRun(state, `Approved final stage: ${stage.title}`, now);
-        return archiveConfiguredRun(state);
-    }
-    next.status = "active";
-    next.dispatchState = next.manualApproval ? "approval" : "ready";
-    state.run.currentStageId = next.id;
-    state.run.status = next.manualApproval ? "awaiting_approval" : "running";
-    if (next.manualApproval) {
-        state.run.pendingApproval = { kind: "initial", sourceStageId: stage.id, targetStageId: next.id, requestedAt: now };
-    }
-    state.run.updatedAt = now;
-    const nextStep = stepForRunStage(state, next);
-    if (nextStep) {
-        nextStep.status = "active";
-        nextStep.startedAt = now;
-        nextStep.updatedAt = now;
-    }
-    touchRun(state, `Approved stage: ${stage.title}`, now);
-    return prepareConfiguredStage(state, attemptId, now);
+    state.run.status = "running";
+    advanceConfiguredRun(state, stage, now);
+    touchRun(state, `Approved ${state.run.status === "completed" ? "final " : ""}stage: ${stage.title}`, now);
+    return terminalRun(state.run) ? archiveConfiguredRun(state) : prepareConfiguredStage(state, attemptId, now);
 }
 
 export function recordConfiguredRollback(prev, evidence, now = new Date().toISOString()) {
@@ -1244,13 +1267,14 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
     }
     const proposed = normalizeRunStages(rawStages);
     const run = prev.run;
-    const done = run.stages.filter((stage) => stage.status === "done");
+    const done = run.stages.filter((stage) => ["done", "skipped"].includes(stage.status));
     if (done.some((stage, index) => {
         const candidate = proposed[index];
         return !candidate || candidate.id !== stage.id || candidate.title !== stage.title
-            || candidate.instructions !== stage.instructions || candidate.completionCriterion !== stage.completionCriterion;
+            || candidate.instructions !== stage.instructions || candidate.completionCriterion !== stage.completionCriterion
+            || (candidate.when !== undefined && JSON.stringify(candidate.when) !== JSON.stringify(stage.when ?? null));
     })) {
-        throw new MissionFlowError("Completed stages cannot be changed, removed, or reordered.");
+        throw new MissionFlowError("Completed stages (including skipped stages) cannot be changed, removed, or reordered.");
     }
     const active = run.stages.find((stage) => stage.id === run.currentStageId);
     const activeIndex = done.length;
@@ -1265,7 +1289,11 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
     const removedById = new Map(removed.map((stage) => [stage.id, stage]));
     const nextStages = proposed.map((stage) => {
         const old = oldById.get(stage.id);
-        return old ? { ...old, ...stage } : {
+        const updated = { ...old, ...stage };
+        if (updated.when && updated.manualApproval) {
+            throw new MissionFlowError(`${updated.title}: Manual approval gates cannot have a stage condition.`);
+        }
+        return old ? updated : {
             ...stage,
             status: "pending",
             attempt: removedById.get(stage.id)?.attempt ?? 0,

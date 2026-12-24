@@ -141,23 +141,34 @@ function graphView(s, detail = stepDetail, endLabel = 'Mission complete', missio
   parts.push('<div class="node terminal' + (allDone ? ' done' : '') + '">' + endLabel + (allDone ? ' ✓' : '') + '</div>');
   return '<div class="flow" aria-label="Session Flow graph">' + parts.join('') + '</div>';
 }
+function conditionLabel(when) {
+  switch (when.type) {
+    case 'changedFiles': return 'files matching ' + when.glob + ' changed since the merge base with ' + when.base;
+    case 'branch': return 'the branch matches ' + when.glob;
+    case 'env': return when.name + ' is set';
+    case 'file': return when.path + ' exists';
+  }
+  return 'unknown condition';
+}
 function configuredGraph(stages, currentStageId = null, retryHistory = []) {
   if (!stages?.length) return '<p class="muted">Select stages to preview the flow.</p>';
   const byId = new Map(stages.map((stage) => [stage.id, stage]));
   const parts = ['<div class="node terminal done">Start</div>'];
   stages.forEach((stage, index) => {
     const status = stage.manualApproval && stage.dispatchState === 'approval' ? 'awaiting' : (stage.status || 'pending');
-    const edgeDone = index === 0 || stages[index - 1].status === 'done';
+    const edgeDone = index === 0 || ['done', 'skipped'].includes(stages[index - 1].status);
     const failures = (retryHistory || []).filter((entry) => entry.fromStageId === stage.id).length;
     parts.push('<div class="wf-edge' + (edgeDone ? ' done' : '') + '" aria-hidden="true"></div>');
     parts.push('<div class="wf-node ' + esc(status) + '">' +
       '<div class="wf-head"><strong>' + esc(stage.title) + '</strong><span class="badge ' + esc(status === 'awaiting' ? 'pending' : status) + '">' +
       esc(status === 'awaiting' ? 'awaiting approval' : status) + '</span></div>' +
       (stage.summary ? '<div class="detail">' + esc(stage.summary) + '</div>' : '') +
+      (stage.when ? '<div class="detail">Run when: ' + esc(conditionLabel(stage.when)) + '</div>' : '') +
       (stage.id === currentStageId ? '<div class="detail">Current attempt ' + Number(stage.attempt || 0) +
         (stage.dispatchRevision ? ' · flow revision ' + stage.dispatchRevision : '') + '</div>' : '') +
       (failures ? '<div class="detail">Failed ' + failures + ' time' + (failures === 1 ? '' : 's') + '; retry path active.</div>' : '') +
       (stage.status === 'done' && stage.evidence ? '<div class="evidence ok">✓ ' + esc(stage.evidence) + '</div>' : '') +
+      (stage.status === 'skipped' && stage.skipReason ? '<div class="evidence">Skipped: ' + esc(stage.skipReason) + '</div>' : '') +
       (stage.status !== 'done' && stage.lastFailure ? '<div class="evidence fail">Last failure: ' + esc(stage.lastFailure.evidence) + '</div>' : '') +
       '</div>');
   });

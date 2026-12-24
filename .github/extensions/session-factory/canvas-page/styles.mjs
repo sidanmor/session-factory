@@ -122,6 +122,7 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .wf-node { width: min(100%, 440px); box-sizing: border-box; border: 1.5px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--bg); }
   .wf-node.active { border-color: var(--active); box-shadow: 0 0 0 3px color-mix(in srgb, var(--active) 18%, transparent); }
   .wf-node.done { border-color: var(--ok); }
+  .wf-node.skipped { border-style: dashed; }
   .wf-node.blocked { border-color: var(--blocked); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 15%, transparent); }
   .wf-node.awaiting { border-color: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 15%, transparent); }
   .wf-node .evidence { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }

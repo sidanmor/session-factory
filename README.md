@@ -243,8 +243,8 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   configurations use the current built-in instructions; custom instructions are preserved.
   Starting a run pins its stage definitions; later changes to the catalog or saved configuration
   affect future runs only. Session Factory sends one stage at a time through the
-  joined session and advances only after `mission_flow_complete_configured_stage` receives the
-  matching stage/attempt IDs and evidence. When a run starts, the agent first shows the whole flow
+  joined session. Dispatched stages advance only after `mission_flow_complete_configured_stage` receives the
+  matching stage/attempt IDs and evidence; conditional stages can be skipped before dispatch. When the first stage runs, the agent shows the whole flow
   in chat. Stages that need your input ask for it in chat with `ask_user` instead of guessing:
   Feature plan asks what feature to build, and the test and production deployment stages ask which
   target and authorized deployment workflow to use. The agent asks only for details that aren't
@@ -274,6 +274,30 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   - **On failure, return to**: an optional retry route to an earlier stage.
   - **Approval gate**: the run waits for your explicit approval before continuing.
   - **Question to ask you first**: optional.
+  - **Run when**: optional. Choose one condition in the editor, or set a `when` object in the stage JSON:
+
+    | Run when | Example `when` object |
+    | --- | --- |
+    | Changed files match | `{ "type": "changedFiles", "glob": "src/**/*.ts", "base": "origin/master" }` |
+    | Current branch matches | `{ "type": "branch", "glob": "release/*" }` |
+    | Environment variable is set | `{ "type": "env", "name": "RUN_DEV_TESTS" }` |
+    | Repository file exists | `{ "type": "file", "path": "docker-compose.yml" }` |
+
+    Globs are case-sensitive, use `/` separators, and support `*`, `**`, and `?`. A wildcard
+    does not match a leading dot in a path segment. Changed-files checks use the merge base of
+    `HEAD` and the specified local Git ref or commit SHA. They include committed changes and the
+    current tracked working tree, but not untracked files. No fetch is performed. A detached `HEAD`
+    does not match branch conditions. An empty variable counts as set; only presence in the
+    extension process environment is checked, and its value is never shown. File checks require
+    a repository-relative path to a regular file, not a directory or a path outside the repository.
+
+    Conditions are checked immediately before each dispatch, including retries. A false condition
+    is recorded as **Skipped** with a reason in the graph, and the run advances without sending
+    the stage to the agent. Run history and comparisons retain skip reasons; replay checks the
+    original pinned conditions again. An evaluation error (for example a missing Git base) pauses the run
+    instead. Prerequisites still govern stage selection and order; a skip does not implicitly
+    skip dependent stages. Manual approval gates cannot have conditions. Use **Always** or omit
+    `when` for normal dispatch; in the active flow's JSON editor, set `when` to `null` to remove it.
 
   By default a new stage is saved as **yours**, in
   `.github/session-factory/<username>/stages.json` (`{ "version": 1, "stages": [...] }`). The
@@ -452,7 +476,7 @@ After editing extension files, run `extensions_reload` in Copilot and check
 
 - **Manual flow completion.** A normal checklist still does not infer completion from a reply;
   the agent must update it with evidence. Configured runs use a separate completion tool and only
-  advance on a matching attempt ID plus non-empty evidence, but that evidence is agent-reported,
+  advance dispatched stages on a matching attempt ID plus non-empty evidence, but that evidence is agent-reported,
   not independently verified by the extension.
 - **No hidden planner.** Session Factory does not invent configured workflows: their stages come
   from the selected saved, repository or built-in configuration. Normal manual plan steps are written by the session's

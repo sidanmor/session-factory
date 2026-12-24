@@ -1,3 +1,5 @@
+import { normalizeStageCondition } from "./stage-conditions.mjs";
+
 export const STAGE_CATALOG = Object.freeze([
     {
         id: "feature-plan",
@@ -178,6 +180,9 @@ export function normalizeCustomStage(input, takenIds = new Set(), { idPrefix = "
     if (requires.includes(id)) throw new Error(`${title} cannot require itself.`);
     if (requires.length) stage.requires = requires;
     if (input?.manualApproval === true) stage.manualApproval = true;
+    const when = normalizeStageCondition(input?.when);
+    if (when && stage.manualApproval) throw new Error("Manual approval gates cannot have a stage condition.");
+    if (when) stage.when = when;
     return stage;
 }
 

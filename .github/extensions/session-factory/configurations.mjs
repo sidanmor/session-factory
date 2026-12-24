@@ -9,6 +9,7 @@ import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promi
 import { dirname, join, resolve } from "node:path";
 import { settingsFilePath } from "./settings.mjs";
 import { buildCatalogStages, getCatalogStage, isRemovedStageId, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
+import { normalizeStageCondition } from "./stage-conditions.mjs";
 
 const MAX_CONFIGURATIONS = 50;
 const MAX_STAGES = 30;
@@ -47,7 +48,7 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
     const inputStages = Array.isArray(input?.stages) ? input.stages.filter((stage) => !isRemovedStageId(stage?.id)) : input?.stages;
     const stageIds = Array.isArray(input?.stageIds)
         ? input.stageIds
-        : (Array.isArray(inputStages) && inputStages.every((stage) => known.has(stage?.id))
+        : (Array.isArray(inputStages) && inputStages.every((stage) => known.has(stage?.id) && stage.when === undefined)
             ? inputStages.map((stage) => stage.id)
             : null);
     let stages;
@@ -62,11 +63,18 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
             const id = String(stage?.id ?? randomUUID());
             if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw userError("Stage IDs must be unique and contain only letters, numbers, _ or -.");
             ids.add(id);
+            let when;
+            try {
+                when = normalizeStageCondition(stage?.when);
+            } catch (err) {
+                throw userError(err.message);
+            }
             return {
                 id,
                 title: cleanText(stage?.title, "Stage title", 120),
                 instructions: cleanInstructions(stage?.instructions, "Stage instructions", 4000),
                 completionCriterion: cleanInstructions(stage?.completionCriterion, "Completion criterion", 1000),
+                ...(when ? { when } : {}),
             };
         });
     }
