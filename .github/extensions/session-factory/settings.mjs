@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const VIEWS = Object.freeze(["list", "graph", "timeline"]);
-export const SCOPES = Object.freeze(["mission", "session", "factory", "dashboard"]);
+export const SCOPES = Object.freeze(["mission", "session", "factory", "dashboard", "team"]);
 export const MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS = Math.floor(0x7fffffff / 1000);
 export const DEFAULT_SETTINGS = Object.freeze({
     autoMissionFlow: true,

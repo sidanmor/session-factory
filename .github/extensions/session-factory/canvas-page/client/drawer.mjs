@@ -146,6 +146,8 @@ function handleActivate(target) {
   if (target.closest('[data-run-save]')) { runAction('save-as-configuration'); return true; }
   if (target.closest('[data-open-templates]')) { openTemplates(); return true; }
   if (target.closest('[data-rescan]')) { refreshDashboard(true); return true; }
+  if (target.closest('[data-team-refresh]')) { refreshTeam(); return true; }
+  if (target.closest('[data-team-preview]')) { openTeamPublish(); return true; }
   const openBtn = target.closest('button[data-open-session]');
   if (openBtn) { openSession(openBtn); return true; }
   if (target.closest('summary')) return false;

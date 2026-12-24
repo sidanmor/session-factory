@@ -1,4 +1,4 @@
-// All Sessions dashboard renderer.
+// All Sessions and Team dashboards.
 // Browser-side script fragment (inline <script> of the canvas page). All fragments share
 // one global scope in the browser, so they may reference each other's declarations.
 // Moved verbatim from canvas-page.mjs; the text is concatenated by renderPage() in order.
@@ -42,4 +42,91 @@ export const DASHBOARD_SCRIPT = `function renderDashboard(d) {
     '<div class="cards">' + (cards || '<p class="muted">No sessions have a mission flow yet.</p>') + '</div>';
 }
 
+let team = null;
+let teamError = '';
+let loadingTeam = false;
+
+function renderTeam() {
+  const actions = '<button class="btn" type="button" data-team-refresh' + (loadingTeam ? ' disabled' : '') + '>Refresh</button>' +
+    (team?.destination ? ' <button class="btn" type="button" data-team-preview>Publish summary</button>' : '');
+  return pageHead('Team', '', actions) +
+    '<p class="muted">Only manually published summaries appear here. Refresh reads configured sources and never publishes.</p>' +
+    (loadingTeam ? '<p role="status">Loading Team summaries…</p>' : '') +
+    (teamError ? '<p role="alert">' + esc(teamError) + '</p>' : '') +
+    (team && !team.configured ? '<p>No Team sources configured. See Team dashboard in the Session Factory README.</p>' : '') +
+    (team?.configured && !team.summaries.length ? '<p>No published Team summaries found.</p>' : '') +
+    (team?.summaries.length ? '<div class="cards">' + team.summaries.map((item) =>
+      '<article class="card"><h2>' + esc(item.mission) + '</h2><p class="muted">' + esc(item.publisher) +
+      ' · ' + esc(stamp(item.publishedAt)) + '</p><p>' + item.progress.done + '/' + item.progress.total + ' steps done' +
+      (item.blocked ? ' · Blocked' : '') + (item.stalled ? ' · Stalled' : '') + '</p>' +
+      (item.activeStep ? '<p>Active: ' + item.activeStep.number + '. ' + esc(item.activeStep.title) +
+        (item.activeStep.subStepProgress ? ' · ' + item.activeStep.subStepProgress.done + '/' +
+          item.activeStep.subStepProgress.total + ' sub-steps done' : '') + '</p>' : '') +
+      item.prLinks.map((url) => '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a>').join('<br>') +
+      '</article>').join('') + '</div>' : '') +
+    (team?.warnings.length ? '<ul>' + team.warnings.map((warning) => '<li>' + esc(warning) + '</li>').join('') + '</ul>' : '');
+}
+
+async function refreshTeam() {
+  if (scope !== 'team' || loadingTeam) return;
+  loadingTeam = true;
+  team = null;
+  teamError = '';
+  paint();
+  try { team = await api('./team'); }
+  catch (e) { teamError = 'Could not load Team summaries: ' + e.message; }
+  finally {
+    loadingTeam = false;
+    if (scope === 'team') paint();
+  }
+}
+
+function openTeamPublish() {
+  const active = lastState?.activeStep;
+  openModal('Publish Team summary',
+    '<p>Publishing to <strong>' + esc(team.destination) + '</strong> replaces your previous snapshot there, but history may remain. ' +
+    'Anyone with the secret Gist link or access to the repository (everyone if public) can read it. Do not enter secrets or paste prompts.</p>' +
+    '<form data-team-form><p><label>Mission label <input name="mission" required maxlength="120" autocomplete="off"></label></p>' +
+    (active ? '<p><label>Active-step label <input name="activeStep" required maxlength="100" autocomplete="off"></label></p>' : '') +
+    '<p><label><input type="checkbox" name="includePrLinks"> Include GitHub PR links from this mission</label></p>' +
+    '<p class="muted">Also includes progress, active-step number and sub-step progress (if any), blocked/stalled flags and the snapshot time. ' +
+    'Does not copy mission text, step titles, prompts, commands, evidence or blocker reasons.</p>' +
+    '<button class="btn" type="submit">Preview summary</button><p role="status"></p></form>');
+  const form = modalBody.querySelector('[data-team-form]');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const button = form.querySelector('button');
+    const status = form.querySelector('[role=status]');
+    button.disabled = true;
+    try {
+      const preview = await api('./team', { method: 'POST', body: JSON.stringify({
+        action: 'preview', mission: data.get('mission'), activeStep: data.get('activeStep'),
+        includePrLinks: data.has('includePrLinks'),
+      }) });
+      if (modal.hidden || !modalBody.contains(form)) return;
+      modalBody.innerHTML = '<p>Review exactly what will be sent to <strong>' + esc(preview.destination) +
+        '</strong>. Cancel by closing this dialog.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">' +
+        esc(JSON.stringify(preview.summary, null, 2)) + '</pre>' +
+        '<button class="btn" type="button" data-team-confirm>Confirm and publish</button><p role="status"></p>';
+      const confirm = modalBody.querySelector('[data-team-confirm]');
+      const result = modalBody.querySelector('[role=status]');
+      confirm.focus();
+      confirm.addEventListener('click', async () => {
+        confirm.disabled = true;
+        result.textContent = 'Publishing…';
+        try {
+          await api('./team', { method: 'POST', body: JSON.stringify({ action: 'publish', id: preview.id }) });
+          result.textContent = 'Published.';
+          refreshTeam();
+        } catch (e) {
+          result.textContent = 'Could not confirm publication: ' + e.message;
+        }
+      }, { once: true });
+    } catch (e) {
+      status.textContent = e.message;
+      button.disabled = false;
+    }
+  });
+}
 `;
