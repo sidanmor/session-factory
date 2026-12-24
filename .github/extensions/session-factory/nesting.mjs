@@ -44,7 +44,7 @@ export function childStatus(state) {
 
 async function readChild(root, id) {
     const dir = join(root, id);
-    const state = await loadState(missionFilePath(dir)).catch(() => null);
+    const state = await loadState(missionFilePath(dir), { onWarning: () => {} }).catch(() => null);
     const name = await sessionName(dir);
     if (!state?.mission) return { id, name, available: false, status: "unavailable" };
     const active = activeStep(state);
