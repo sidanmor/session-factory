@@ -21,6 +21,12 @@ Tools:
 | `mission_flow_complete_configured_stage` | Complete the active configured stage using its exact stage/attempt IDs and concrete evidence. |
 | `mission_flow_fail_configured_stage` | Report a failed configured stage using its exact stage/attempt IDs and concrete evidence. |
 | `mission_flow_suggest_configured_run_edit` | Propose (but never apply) an edit to a configured run; the user approves or rejects it in the canvas. |
+| `mission_flow_link_work_item` | Only when the user asks: link the mission (or, after that, a step) to a GitHub issue or Azure DevOps work item, or `unlink`. |
+| `mission_flow_sync_work_items` | Sync linked work items now (also runs automatically at turn end, rate-limited). |
+
+**External work-item hints.** When a linked issue or work item is closed (or a checklist box is
+ticked) outside the session, the reminder shows an "External work-item hint". It is non-binding:
+verify the real state or ask the user before changing any step; never mark a step done from a hint alone.
 
 `mission_flow_set_plan` accepts plain step titles and `{ "title": "Build", "estimateMinutes": 30 }`
 objects in the same `steps` array. Estimates are optional whole minutes (1–525600). On a

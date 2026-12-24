@@ -19,6 +19,7 @@
 // Module layout:
 //   store.mjs        pure state transitions + JSON persistence (unit tested)
 //   nesting.mjs      parent/child session links and live child summaries
+//   workitems.mjs    opt-in GitHub issue / Azure DevOps work-item sync
 //   settings.mjs     global user settings (automatic mission flow, default view)
 //   canvas-page.mjs  HTML page rendered by the canvas (modules in canvas-page/)
 //   test/            node:test suite
@@ -118,6 +119,9 @@ import { exportFilename, exportFlow, normalizeExportFormat } from "./export.mjs"
 import { scanMissionHistory, scanSessions } from "./dashboard.mjs";
 import { loadTeamConfig, readTeamSummaries, teamDestination, teamPublisher, TeamDashboardError } from "./team-dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
+import {
+    applySyncResult, createCliRunner, linkWorkItem, syncWorkItems, unlinkWorkItem, workItemLines,
+} from "./workitems.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
 const NUDGE_PREFIX = "[Session Factory]";
@@ -297,12 +301,37 @@ function asToolResult(state, headline) {
     if (s.turn?.lastOutcome && s.turn.lastOutcome !== "completed") {
         lines.push(`Previous turn outcome: ${s.turn.lastOutcome}`);
     }
+    lines.push(...workItemLines(state));
     lines.push(...runLines(s.run));
     return lines.join("\n");
 }
 
 function toolStepLine(number, st) {
     return `${number}. [${st.status}] ${st.title}${st.estimateMinutes === undefined ? "" : ` (estimate: ${st.estimateMinutes} min)`}${st.evidence ? ` (evidence: ${st.evidence})` : ""}${st.note ? ` (note: ${st.note})` : ""}`;
+}
+
+// Work-item sync runs outside the state queue (CLI calls can be slow); one pass at a time.
+let workItemSync = null;
+function runWorkItemSync(ws, { manual = false } = {}) {
+    if (workItemSync) return Promise.resolve({ skipped: "A work-item sync is already running." });
+    workItemSync = (async () => {
+        const state = await loadState(missionFilePath(ws));
+        const result = await syncWorkItems(state, { run: createCliRunner({ cwd: lastWorkingDirectory }), manual });
+        if (result.skipped) return result;
+        await withState(ws, (cur) => applySyncResult(cur, result));
+        return result;
+    })().finally(() => { workItemSync = null; });
+    return workItemSync;
+}
+
+function syncSummary(result) {
+    if (result.skipped) return result.skipped;
+    const lines = [
+        result.pushed.length ? `Pushed: ${result.pushed.join("; ")}.` : "Nothing to push; external items already match.",
+        ...result.errors.map((error) => `Error: ${error}`),
+        ...result.hints.map((hint) => `External hint (non-binding; do not change step status on this alone): ${hint}`),
+    ];
+    return lines.join("\n");
 }
 
 function toolHandler(fn) {
@@ -488,6 +517,45 @@ const tools = [
             const next = await withState(ws, (cur) => suggestConfiguredRunEdit(cur, args.stages));
             return asToolResult(next, "Flow edit proposed; it is not active until the user approves it.");
         }),
+    },
+    {
+        name: "mission_flow_link_work_item",
+        description:
+            "Opt this mission into work-item sync, only when the user explicitly asks. Link the mission (no `step`) to a GitHub issue (provider github: `url` or `repo` + `number`; `mode` comment posts one updatable checklist comment, checklist maintains a task list in the issue body) or an Azure DevOps work item (provider ado: `url` or `id` + optional `org`; optional `states` maps pending/active/done to state names). With `step`, link that step to its own GitHub issue or ADO child item (the mission must be linked first). Set `unlink` to remove a link. A new mission starts unlinked.",
+        parameters: {
+            type: "object",
+            properties: {
+                provider: { type: "string", enum: ["github", "ado"] },
+                url: { type: "string", description: "GitHub issue URL or ADO work item URL." },
+                repo: { type: "string", description: "GitHub owner/name; for step links defaults to the mission's repo." },
+                number: { type: "integer", minimum: 1, description: "GitHub issue number." },
+                id: { type: "integer", minimum: 1, description: "ADO work item ID." },
+                org: { type: "string", description: "ADO organization URL, e.g. https://dev.azure.com/contoso. Defaults to the az devops default." },
+                mode: { type: "string", enum: ["comment", "checklist"], description: "GitHub mission link only. Default comment." },
+                states: {
+                    type: "object",
+                    description: "ADO mission link only. State names for pending/active/done (default New/Active/Closed).",
+                    properties: { pending: { type: "string" }, active: { type: "string" }, done: { type: "string" } },
+                },
+                minIntervalSeconds: { type: "integer", minimum: 10, description: "Minimum seconds between automatic syncs (default 60)." },
+                step: { type: "integer", minimum: 1, description: "Optional 1-based step to link instead of the mission." },
+                unlink: { type: "boolean", description: "Remove the link (for provider, or both when provider is omitted)." },
+            },
+        },
+        handler: toolHandler(async (ws, args) => {
+            const next = await withState(ws, (cur) => (args.unlink ? unlinkWorkItem(cur, args) : linkWorkItem(cur, args)));
+            const headline = args.unlink
+                ? "Work item unlinked."
+                : "Work item linked. Session Factory syncs at turn end (rate-limited); call mission_flow_sync_work_items to sync now.";
+            return asToolResult(next, headline);
+        }),
+    },
+    {
+        name: "mission_flow_sync_work_items",
+        description:
+            "Sync this mission's linked work items now: push the step checklist to the GitHub issue and step status to ADO states, and pull external closure back as non-binding hints. Never changes step status. Rate-limited.",
+        parameters: { type: "object", properties: {} },
+        handler: toolHandler(async (ws) => syncSummary(await runWorkItemSync(ws, { manual: true }))),
     },
 ];
 
@@ -1338,6 +1406,11 @@ session.on("session.idle", (event) => {
             pendingOutcome = null;
             activeRunMessageId = null;
             return trackTurnEnd(result.outcome, result.detail)
+                .then(() => {
+                    if (!ws || !state?.workItems?.enabled) return;
+                    runWorkItemSync(ws).catch((err) =>
+                        session?.log(`session-factory: work-item sync failed: ${err.message}`, { level: "warning" }));
+                })
                 .then(() => handleConfiguredTurnEnd(session, result.outcome))
                 .then(async () => {
                     if (!ws || !review || epoch !== supervisorEpoch) return;

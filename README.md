@@ -26,6 +26,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/analytics.mjs` | Pure cross-session analytics over cached dashboard data. |
 | `.github/extensions/session-factory/team-dashboard.mjs` | Opt-in publishing and reading of Team summaries via GitHub. |
 | `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
+| `.github/extensions/session-factory/workitems.mjs` | Opt-in work-item sync with GitHub issues (`gh`) and Azure DevOps work items (`az boards`). |
 | `.github/extensions/session-factory/canvas-page.mjs` | Canvas page entry: `renderPage(token)` assembles the HTML from the `canvas-page/` modules below. |
 | `.github/extensions/session-factory/canvas-page/styles.mjs` | Canvas page styles. |
 | `.github/extensions/session-factory/canvas-page/markup.mjs` | Canvas page body markup: toolbar, ⚙ settings panel, step details drawer and dialog shell. |
@@ -57,6 +58,8 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 - **Agent tools.** `mission_flow_get`, `mission_flow_set_plan`, `mission_flow_update_step`,
   `mission_flow_set_blocker`. Marking a step `done` is rejected without `evidence`; `blocked`
   requires a `note`; `skipped` removes a step from progress totals. Only one step can be `active`.
+  `mission_flow_link_work_item` and `mission_flow_sync_work_items` manage
+  [work-item sync](#work-item-sync).
   Step objects can include `estimateMinutes` alongside `subSteps`. Estimates are optional
   whole minutes (1–525600). An unchanged title keeps its estimate unless you supply a new
   value or `estimateMinutes: null` to clear it.
@@ -143,6 +146,39 @@ show earlier requests from the chat, but plans replaced before archiving was ava
 reconstructed.
 
 Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to show mission progress.
+
+### Work-item sync
+
+Off by default and **opt-in per mission**: ask Copilot to link the current mission, and it calls
+`mission_flow_link_work_item`. A new mission (`newMission: true`) starts unlinked; revisions keep the links.
+
+- **Link the mission** to a GitHub issue (`provider: "github"`, an issue `url` or `repo` + `number`)
+  and/or an Azure DevOps work item (`provider: "ado"`, a work item `url` or `id`, optional `org`).
+  Then optionally link individual **steps** to their own GitHub issues or ADO child items with
+  `step`. `unlink: true` removes a link; removing the last mission link turns sync off.
+- **Push (session → work item).** The checklist is mirrored to GitHub in one of two modes:
+  - `comment` (default): one Session Factory comment, edited in place.
+  - `checklist`: a task list between `<!-- session-factory:mission-flow:start/end -->` markers in
+    the issue body. The rest of the body is untouched.
+
+  Linked step issues appear as `#N` and ADO items as `AB#N`. The ADO item's state follows the
+  mission: `New` until a step starts, `Active` while work is in progress, and `Closed` when every
+  step is done. Linked ADO child items follow their step the same way. Override the state names
+  with `states: { pending, active, done }`, for example `Done` for Scrum or Basic.
+- **Pull (work item → session), never binding.** A closed mission issue or ADO item, a closed
+  step issue or child item, or a checklist box someone ticked on GitHub becomes an **external hint**.
+  Hints appear in the canvas, in `mission_flow_get`, and in the per-prompt reminder. They never
+  change step status: the agent must verify the work or ask the user. Sync never closes or reopens
+  GitHub issues, and never reopens an ADO item someone closed. A box ticked on GitHub is kept
+  ticked rather than reverted.
+- **When.** Automatically at the end of each completed turn, and on demand with
+  `mission_flow_sync_work_items`. Automatic syncs run at most once per `minIntervalSeconds`
+  (default 60). Manual syncs wait at least 10 s. One sync runs at a time. Unchanged checklists
+  and states are not rewritten.
+- **CLIs.** GitHub uses `gh api` (run `gh auth login`); Azure DevOps uses `az boards work-item`
+  (Azure CLI with the `azure-devops` extension; `org` defaults to `az devops configure`). A
+  missing CLI or failed call is recorded as the last sync error and shown in the canvas.
+  It never fails the turn or changes the mission.
 
 ## Step details and more
 

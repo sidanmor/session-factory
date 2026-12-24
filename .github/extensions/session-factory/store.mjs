@@ -1869,6 +1869,7 @@ export function summarize(state) {
         run: state.run ?? null,
         planRevision: state.planHistory?.at(-1)?.revision ?? null,
         planHistoryCount: state.planHistory?.length ?? 0,
+        workItems: state.workItems ?? null,
     };
 }
 
@@ -1933,6 +1934,9 @@ function missionReminder(state, { auto }) {
     }
     if (state.turn?.lastOutcome && state.turn.lastOutcome !== "completed") {
         lines.push(`Previous turn ended: ${state.turn.lastOutcome}; re-check the active step before continuing.`);
+    }
+    for (const hint of (state.workItems?.hints ?? []).slice(-3)) {
+        lines.push(`External work-item hint (non-binding; verify before changing any step): ${hint.text}`);
     }
     if (auto) {
         lines.push(
