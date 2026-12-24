@@ -28,7 +28,7 @@ async function mapLimit(items, limit, fn) {
     return out;
 }
 
-async function workspaceMetadata(dir) {
+export async function workspaceMetadata(dir) {
     try {
         const yaml = await readFile(join(dir, "workspace.yaml"), "utf-8");
         const field = (key) => yaml.match(new RegExp(`^${key}:[ \\t]*(.+)$`, "m"))?.[1]
