@@ -7,11 +7,34 @@ import {
     DEFAULT_SETTINGS,
     MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS,
     isValidDecisionTimeoutSeconds,
+    isValidWebhookUrl,
     loadSettings,
     normalizeSettings,
+    publicSettings,
     saveSettings,
     settingsFilePath,
 } from "../settings.mjs";
+
+test("notification settings persist; settings responses never include the stored URL", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "session-factory-notifications-"));
+    try {
+        const file = settingsFilePath(dir);
+        assert.equal((await loadSettings(file)).notifyDesktop, false);
+        assert.equal((await loadSettings(file)).notifyWebhook, false);
+        const webhookUrl = "https://example.test/hooks?token=private";
+        const saved = await saveSettings({ notifyDesktop: true, notifyWebhook: true, webhookUrl }, file);
+        assert.deepEqual(await loadSettings(file), saved);
+        const visible = publicSettings(saved);
+        assert.equal(visible.webhookConfigured, true);
+        assert.equal("webhookUrl" in visible, false);
+        for (const invalid of ["http://example.test", "https://name:secret@example.test", "https://example.test/#fragment", "https:example.test"]) {
+            assert.equal(isValidWebhookUrl(invalid), false);
+        }
+        assert.equal(publicSettings(await saveSettings({ webhookUrl: "" }, file)).webhookConfigured, false);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
 
 test("decision timeout defaults to one minute and is normalized as a positive whole number", () => {
     assert.equal(DEFAULT_SETTINGS.decisionTimeoutSeconds, 60);
