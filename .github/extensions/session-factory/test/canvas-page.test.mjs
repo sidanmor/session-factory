@@ -43,7 +43,7 @@ async function flush() {
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHistory = null, planHistory = null, token = "test-token" } = {}) {
+async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHistory = null, planHistory = null, templates = null, token = "test-token" } = {}) {
     const html = renderPage(token);
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1, "the page has exactly one inline script");
@@ -88,6 +88,12 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
         if (path === "./run?history=1") return respond(runHistory);
         if (path === "./run" && opts.method === "POST") return respond(state);
         if (path === "./plan-history") return respond(opts.method === "POST" ? state : planHistory);
+        if (path === "./templates" && templates) {
+            if (opts.method !== "POST") return respond(templates);
+            const template = { id: "user-build", name: "Build workflow", steps: [{ title: "Build", subSteps: ["Compile <preview>"] }] };
+            templates = { templates: [template], suggestions: [] };
+            return respond({ template });
+        }
         if (path.startsWith("./export?")) return respond({ text: `Preview for ${path}` });
         if (path === "./export" && opts.method === "POST") return respond({ file: "session-postmortem.md" });
         return respond({});
@@ -104,6 +110,34 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
     const evaluate = (expression) => vm.runInContext(expression, context);
     return { html, doc, el: (id) => doc.getElementById(id), viewButtons, scopeButtons, requests, intervals, evaluate, context };
 }
+
+test("the split Templates dialog shows history timing and saves a suggestion in one click", async () => {
+    const { el, doc, requests } = await bootCanvas({
+        state: stateOf(plan()),
+        templates: { templates: [], suggestions: [{
+            id: "history", name: "Build workflow", count: 3, steps: [{
+                title: "Build", medianDurationMs: null, medianEstimateMinutes: 12,
+                subSteps: [{ title: "Compile <preview>", medianDurationMs: 180000 }],
+            }],
+        }] },
+    });
+    const body = el("modal-body");
+    body.firstElementChild = { parentNode: body };
+    el("tpl-msg").parentNode = body;
+    el("templates-btn").fire("click");
+    await flush();
+    assert.match(body.innerHTML, /3 plans/);
+    assert.match(body.innerHTML, /12m median estimate/);
+    assert.match(body.innerHTML, /Compile &lt;preview&gt; \(3m median\)/);
+    const target = fakeTarget(body, "[data-tpl-suggest]", { tplSuggest: "history" });
+    await body.onclick({ target });
+    await flush();
+    assert.deepEqual(requests.find((r) => r.path === "./templates" && r.method === "POST")?.body,
+        { action: "save-suggestion", id: "history" });
+    assert.match(body.innerHTML, /data-tpl-apply="user-build"/);
+    assert.doesNotMatch(body.innerHTML, /data-tpl-suggest=/);
+    assert.equal(doc.getElementById("tpl-msg").textContent, 'Saved "Build workflow" as a template.');
+});
 
 test("the split export dialog previews, copies, and saves the selected report", async () => {
     const { el, requests, context } = await bootCanvas({ state: stateOf(plan()) });

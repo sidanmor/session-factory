@@ -16,6 +16,9 @@ const stamp = (iso) => { try { return iso ? new Date(iso).toLocaleString() : "";
 function duration(from, to) {
   if (!from) return '';
   const ms = Math.max(0, (to ? new Date(to) : new Date()) - new Date(from));
+  return durationLabel(ms);
+}
+function durationLabel(ms) {
   const m = Math.round(ms / 60000);
   if (m < 1) return '<1m';
   if (m < 60) return m + 'm';

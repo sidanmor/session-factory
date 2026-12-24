@@ -27,7 +27,7 @@ import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { joinSession, createCanvas } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
 import { MAX_ESTIMATE_MINUTES } from "./schema.mjs";
@@ -98,6 +98,7 @@ import { renderPage } from "./canvas-page.mjs";
 import { detectCompletionSignals, extractActivity, hasActivity } from "./activity.mjs";
 import { createGitHubStatusCache } from "./github-status.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
+import { suggestTemplates } from "./template-history.mjs";
 import {
     deleteConfiguration,
     deleteCustomStage,
@@ -111,7 +112,7 @@ import {
     setDefaultConfiguration,
 } from "./configurations.mjs";
 import { exportFilename, exportFlow, normalizeExportFormat } from "./export.mjs";
-import { scanSessions } from "./dashboard.mjs";
+import { scanMissionHistory, scanSessions } from "./dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
@@ -220,6 +221,13 @@ function logStateFailure(prefix, err) {
 // Serialize all read-modify-write cycles so hooks, events and tools never race.
 // Only this path repairs, quarantines or upgrades the file on disk.
 let queue = Promise.resolve();
+let templateQueue = Promise.resolve();
+function withTemplateWrite(write) {
+    const run = templateQueue.then(write);
+    templateQueue = run.catch(() => {});
+    return run;
+}
+
 function withState(workspacePath, mutate) {
     const run = queue.then(async () => {
         const file = missionFilePath(workspacePath);
@@ -800,16 +808,41 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 return;
             }
             if (url.pathname === "/templates") {
-                if (req.method === "GET") return sendJson(200, { templates: await listTemplates() });
+                const suggestionsFor = async (templates) => ws
+                    ? suggestTemplates(await scanMissionHistory(dirname(ws), { currentSessionId: basename(ws) }), templates)
+                    : [];
+                if (req.method === "GET") {
+                    const templates = await listTemplates();
+                    return sendJson(200, { templates, suggestions: await suggestionsFor(templates) });
+                }
+                if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
                 const body = await readJsonBody(req);
-                if (body.action === "delete") return sendJson(200, { deleted: await deleteUserTemplate(String(body.id ?? "")) });
+                if (body.action === "delete") {
+                    const deleted = await withTemplateWrite(() => deleteUserTemplate(String(body.id ?? "")));
+                    return sendJson(200, { deleted });
+                }
+                if (body.action === "save-suggestion") {
+                    const template = await withTemplateWrite(async () => {
+                        const suggestions = await suggestionsFor(await listTemplates());
+                        const suggestion = suggestions.find((item) => item.id === body.id);
+                        if (!suggestion) return null;
+                        return saveUserTemplate({
+                            name: suggestion.name,
+                            steps: suggestion.steps.map((step) => step.subSteps?.length
+                                ? { title: step.title, subSteps: step.subSteps.map((sub) => sub.title) } : step.title),
+                            preserveExisting: true,
+                        });
+                    });
+                    if (!template) return sendJson(409, { error: "This suggestion is no longer available. Reopen Templates to refresh." });
+                    return sendJson(200, { template });
+                }
                 if (body.action === "save") {
                     const state = ws ? await loadState(missionFilePath(ws)) : null;
                     if (!state?.steps?.length) return sendJson(400, { error: "There is no plan to save as a template." });
                     try {
                         const steps = state.steps.map((s) => s.subSteps?.length
                             ? { title: s.title, subSteps: s.subSteps.map((sub) => sub.title) } : s.title);
-                        const saved = await saveUserTemplate({ name: body.name, steps });
+                        const saved = await withTemplateWrite(() => saveUserTemplate({ name: body.name, steps }));
                         return sendJson(200, { template: saved });
                     } catch (err) {
                         return sendJson(400, { error: err.message });
