@@ -136,6 +136,20 @@ function supervisorPanel(s) {
     (recommendation ? '<p>' + esc(recommendation.text) + '</p>' : '') +
     (recommendation?.detail ? '<div class="muted">' + esc(recommendation.detail) + '</div>' : '') + '</div>';
 }
+function workItemsPanel(s) {
+  const wi = s.workItems;
+  if (!wi) return '';
+  const links = [];
+  if (wi.github) {
+    const label = 'GitHub ' + wi.github.repo + '#' + wi.github.number + ' (' + wi.github.mode + ')';
+    links.push(String(wi.github.url || '').startsWith('https://github.com/') ? '<a href="' + esc(wi.github.url) + '" target="_blank" rel="noopener">' + esc(label) + '</a>' : esc(label));
+  }
+  if (wi.ado) links.push(esc('ADO ' + wi.ado.id + (wi.ado.state ? ' · ' + wi.ado.state : '')));
+  return '<div class="summary work-items"><strong>Work items</strong> ' + links.join(' · ') +
+    '<div class="muted">Last sync: ' + esc(wi.lastSyncAt ? new Date(wi.lastSyncAt).toLocaleTimeString() : 'never') + '</div>' +
+    (wi.lastError ? '<div class="blocker">' + esc(wi.lastError) + '</div>' : '') +
+    (wi.hints || []).map((h) => '<div class="notice">External hint (not applied): ' + esc(h.text) + '</div>').join('') + '</div>';
+}
 function render(s) {
   const auto = !!s.settings?.autoMissionFlow;
   const tag = automaticTag(auto);
@@ -167,7 +181,7 @@ function render(s) {
     : listView(s);
   return pageHead('Current Mission', tag) + factory +
     '<div class="summary"><p class="mission">' + esc(s.mission) + '</p>' + progressSummary(s) + missionEta(s) + '</div>' +
-    readOnly + turn + blocker + supervisorPanel(s) + stalledBanner(s.stalledStep) + nestedStrip(s) +
+    readOnly + turn + blocker + supervisorPanel(s) + workItemsPanel(s) + stalledBanner(s.stalledStep) + nestedStrip(s) +
     '<div class="hint">Click a step for details or to Ask Copilot.</div>' + body + activityList(s);
 }
 function sessionMissions(s) {

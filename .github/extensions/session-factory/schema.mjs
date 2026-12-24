@@ -433,6 +433,8 @@ export function validateState(input, now = new Date().toISOString()) {
         }
     }
 
+    cleanWorkItems(state, repairs);
+
     for (const key of ["createdAt", "updatedAt"]) {
         if (typeof state[key] !== "string") {
             repairs.push(`${key} was missing; set to now.`);
@@ -529,4 +531,100 @@ function cleanPlanHistory(state, repairs) {
         if (valid.length) state.retiredSteps = valid.slice(-MAX_RETIRED_STEPS);
         else delete state.retiredSteps;
     }
+}
+
+// ---- Work-item sync links (workitems.mjs) ----
+// Link targets end up as `gh`/`az` arguments, so anything that does not match
+// these shapes is dropped instead of being passed to a CLI.
+
+export const WORK_ITEM_REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+export const WORK_ITEM_ADO_ORG_RE = /^https:\/\/(dev\.azure\.com\/[\w.-]+|[\w-]+\.visualstudio\.com)\/?$/;
+export const WORK_ITEM_ADO_STATE_RE = /^[A-Za-z][\w .-]{0,40}$/;
+export const WORK_ITEM_GITHUB_MODES = ["comment", "checklist"];
+const MAX_WORK_ITEM_HINTS = 10;
+
+function isPositiveInteger(value) {
+    return Number.isInteger(value) && value >= 1;
+}
+
+function validGithubLink(link) {
+    return isObject(link) && typeof link.repo === "string" && WORK_ITEM_REPO_RE.test(link.repo) && isPositiveInteger(link.number);
+}
+
+function validAdoLink(link) {
+    return isObject(link) && isPositiveInteger(link.id)
+        && (link.org === undefined || (typeof link.org === "string" && WORK_ITEM_ADO_ORG_RE.test(link.org)));
+}
+
+function cleanStepWorkItem(step, repairs, label) {
+    if (step.workItem === undefined) return;
+    const link = isObject(step.workItem) ? { ...step.workItem } : {};
+    if (link.github !== undefined && !validGithubLink(link.github)) delete link.github;
+    if (link.ado !== undefined && !validAdoLink(link.ado)) delete link.ado;
+    const changed = !isObject(step.workItem) || Object.keys(link).length !== Object.keys(step.workItem).length;
+    if (changed) repairs.push(`${label}.workItem had malformed links; dropped them.`);
+    if (link.github || link.ado) step.workItem = link;
+    else delete step.workItem;
+}
+
+function cleanWorkItems(state, repairs) {
+    state.steps.forEach((step, i) => {
+        cleanStepWorkItem(step, repairs, `steps[${i}]`);
+        // Sub-steps are mirrored as nested task-list items but cannot carry their own links.
+        step.subSteps?.forEach((sub, j) => {
+            if (sub.workItem === undefined) return;
+            repairs.push(`steps[${i}].subSteps[${j}].workItem dropped: sub-steps cannot be linked.`);
+            delete sub.workItem;
+        });
+    });
+    if (state.workItems === undefined) return;
+    const wi = state.workItems;
+    if (!isObject(wi)) {
+        repairs.push("workItems was malformed; sync turned off.");
+        delete state.workItems;
+        state.steps.forEach((step) => delete step.workItem);
+        return;
+    }
+    const next = { ...wi, enabled: wi.enabled !== false };
+    if (next.github !== undefined && !(validGithubLink(next.github) && WORK_ITEM_GITHUB_MODES.includes(next.github.mode))) {
+        repairs.push("workItems.github was malformed; dropped.");
+        delete next.github;
+    }
+    if (next.github?.lastChecks !== undefined && !(Array.isArray(next.github.lastChecks)
+        && next.github.lastChecks.every((c) => isObject(c) && typeof c.title === "string" && typeof c.checked === "boolean"
+            && (c.sub === undefined || typeof c.sub === "string")))) {
+        repairs.push("workItems.github.lastChecks was malformed; dropped.");
+        next.github = { ...next.github };
+        delete next.github.lastChecks;
+    }
+    if (next.ado !== undefined) {
+        const states = next.ado?.states;
+        if (!validAdoLink(next.ado) || !isObject(states)
+            || !["pending", "active", "done"].every((key) => typeof states[key] === "string" && WORK_ITEM_ADO_STATE_RE.test(states[key]))) {
+            repairs.push("workItems.ado was malformed; dropped.");
+            delete next.ado;
+        }
+    }
+    if (!next.github && !next.ado) {
+        repairs.push("workItems has no valid link; sync turned off.");
+        delete state.workItems;
+        state.steps.forEach((step) => delete step.workItem);
+        return;
+    }
+    if (next.minIntervalSeconds !== undefined && !(Number.isInteger(next.minIntervalSeconds) && next.minIntervalSeconds >= 10)) {
+        repairs.push("workItems.minIntervalSeconds was invalid; reset to the default.");
+        delete next.minIntervalSeconds;
+    }
+    if (next.hints !== undefined) {
+        const valid = Array.isArray(next.hints) ? next.hints.filter((h) => isObject(h) && typeof h.text === "string" && h.text) : [];
+        if (!Array.isArray(next.hints) || valid.length !== next.hints.length) repairs.push("malformed work-item hints dropped.");
+        next.hints = valid.slice(-MAX_WORK_ITEM_HINTS);
+    }
+    for (const key of ["lastAttemptAt", "lastSyncAt"]) {
+        if (next[key] !== undefined && typeof next[key] !== "string") {
+            repairs.push(`workItems.${key} was invalid; cleared.`);
+            delete next[key];
+        }
+    }
+    state.workItems = next;
 }
