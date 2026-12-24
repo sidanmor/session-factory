@@ -22,6 +22,11 @@ Tools:
 | `mission_flow_fail_configured_stage` | Report a failed configured stage using its exact stage/attempt IDs and concrete evidence. |
 | `mission_flow_suggest_configured_run_edit` | Propose (but never apply) an edit to a configured run; the user approves or rejects it in the canvas. |
 
+`mission_flow_set_plan` accepts plain step titles and `{ "title": "Build", "estimateMinutes": 30 }`
+objects in the same `steps` array. Estimates are optional whole minutes (1–525600). On a
+revision, a matching title keeps its estimate when omitted; set `estimateMinutes` to `null`
+to clear it. The step drawer can also edit estimates on the current mission.
+
 The **Session Flow** canvas has per-canvas Current Mission/Full Session and List/Graph/Timeline switches.
 The **Default flow** and **Default view** settings control the initial selection for newly opened
 canvases; toolbar switches affect only the open canvas.

@@ -190,6 +190,7 @@ function timelineView(rows, emptyText) {
   const t1 = Math.max(now, ...started.map((r) => +new Date(r.end || now)));
   const span = Math.max(1, t1 - t0);
   const body = rows.map((r) => {
+    const slip = slipLabel(r, now);
     let bar = '<span class="muted" style="font-size:11px">' + (['done', 'skipped'].includes(r.status) ? 'no timing recorded' : 'not started') + '</span>';
     if (r.start) {
       const left = ((+new Date(r.start) - t0) / span) * 100;
@@ -206,6 +207,7 @@ function timelineView(rows, emptyText) {
       (r.child && r.id ? ' <button type="button" class="btn open-btn" data-open-session="' + esc(r.id) + '" aria-label="Open nested session ' + esc(r.title.replace(/^↳ /, '')) + '">Open ↗</button>' : '') +
       (r.subStep ? ' ' + childBadge(r.status) : '') +
       (r.start ? ' <span class="muted">' + esc(duration(r.start, r.end)) + '</span>' : '') +
+      (slip ? ' <span class="badge stalled">' + esc(slip) + '</span>' : '') +
       (label ? '<div class="muted">' + label + '</div>' : '') +
       (gitHub ? '<div class="tl-github">' + gitHub + '</div>' : '') + '</div>' + bar + '</div>';
   }).join('');

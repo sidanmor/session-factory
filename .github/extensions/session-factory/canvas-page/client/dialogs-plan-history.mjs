@@ -10,6 +10,8 @@ export const DIALOGS_PLAN_HISTORY_SCRIPT = `function planHistoryDiff(d) {
   for (const t of d.removed) items.push('<li class="hist-del">− Removed: ' + esc(t) + '</li>');
   for (const r of d.renamed) items.push('<li>✎ Renamed: ' + esc(r.from) + ' → ' + esc(r.to) + '</li>');
   for (const c of d.statusChanged) items.push('<li>' + esc(c.title) + ': <span class="badge ' + esc(c.from) + '">' + esc(c.from) + '</span> → <span class="badge ' + esc(c.to) + '">' + esc(c.to) + '</span></li>');
+  const estimateLabel = (minutes) => minutes == null ? 'Not set' : esc(minutes) + ' min';
+  for (const c of d.estimateChanged ?? []) items.push('<li>Estimate for ' + esc(c.title) + ': ' + estimateLabel(c.from) + ' → ' + estimateLabel(c.to) + '</li>');
   if (d.reordered) items.push('<li>Steps reordered</li>');
   if (d.blocker) items.push('<li>Blocker: ' + (d.blocker.to ? esc(d.blocker.to.reason) : 'cleared') + '</li>');
   return items.join('') || '<li class="muted">No visible change</li>';

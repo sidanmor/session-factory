@@ -3,17 +3,19 @@
 // one global scope in the browser, so they may reference each other's declarations.
 // Moved verbatim from canvas-page.mjs; the text is concatenated by renderPage() in order.
 
+import { MAX_ESTIMATE_MINUTES } from "../../schema.mjs";
+
 export const DRAWER_SCRIPT = `// ---- Step details drawer ----
 function selectedStep() {
   if (!selected) return null;
   if (selected.mission === null) {
     const st = lastState?.steps?.[selected.step - 1];
-    return st ? { step: { number: selected.step, ...st }, current: true, mission: lastState.mission } : null;
+    return st ? { step: { number: selected.step, ...st }, current: true, mission: lastState.mission, startedAt: lastState.startedAt } : null;
   }
   const missions = sessionFlow ? sessionMissions(sessionFlow) : [];
   const m = missions[selected.mission];
   const st = m?.steps?.[selected.step - 1];
-  return st ? { step: st, current: m === sessionFlow.currentMission, mission: m.mission } : null;
+  return st ? { step: st, current: m === sessionFlow.currentMission, mission: m.mission, startedAt: m.startedAt } : null;
 }
 function artifactList(label, items, fmt) {
   if (!items?.length) return '';
@@ -25,13 +27,16 @@ function paintDrawerInfo() {
   const { step: st, mission } = found;
   drawerTitle.textContent = 'Step ' + st.number;
   const a = st.artifacts || {};
+  const slip = slipLabel(st, Date.now());
   const statuses = (selected.mission === null ? lastState : sessionFlow)?.gitHubStatuses || {};
   const kv = [
     ['Status', '<span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span>' + ((st.idleTurns || 0) >= 3 && st.status === 'active' ? ' <span class="badge stalled">stalled ' + st.idleTurns + ' turns</span>' : '')],
     ['Mission', esc(mission)],
     ['Started', st.startedAt ? esc(stamp(st.startedAt)) : '<span class="muted">not started</span>'],
     ['Finished', st.finishedAt ? esc(stamp(st.finishedAt)) : '<span class="muted">—</span>'],
-    ['Duration', st.startedAt ? esc(duration(st.startedAt, st.finishedAt)) + (st.finishedAt ? '' : ' so far') : '<span class="muted">—</span>'],
+    ['Estimate', st.estimateMinutes ? esc(st.estimateMinutes) + ' min' : '<span class="muted">Not set</span>'],
+    ['Actual duration', st.startedAt ? esc(duration(st.startedAt, st.finishedAt)) + (st.finishedAt ? '' : ' so far') +
+      (slip ? ' <span class="badge stalled">' + esc(slip) + '</span>' : '') : '<span class="muted">—</span>'],
     ['Updated', esc(stamp(st.updatedAt))],
   ];
   if (st.prompt) kv.push(['Prompt', esc(st.prompt.text) + ' <span class="muted">' + esc(time(st.prompt.at)) + '</span>']);
@@ -69,13 +74,39 @@ function paintDrawerControls() {
   }
   const st = found.step;
   drawerControls.innerHTML =
+    ((selected.mission === null ? lastState : sessionFlow)?.readOnly ? '' : '<form class="line controls"><div class="line">' +
+      '<label>Estimate (minutes) <input name="estimateMinutes" type="number" min="1" max="${MAX_ESTIMATE_MINUTES}" step="1" value="' + esc(st.estimateMinutes) + '"></label>' +
+      '<button class="btn" type="submit">Save estimate</button></div>' +
+      '<div class="muted">Leave blank to clear the estimate.</div><div role="status"></div></form>') +
     '<h2>Ask Copilot</h2><div class="line controls"><div class="line">' +
       '<button class="btn" data-ask="continue" data-ask-step="' + st.number + '">Continue this step</button>' +
       '<button class="btn" data-ask="verify" data-ask-step="' + st.number + '">Verify this step</button>' +
       '<button class="btn" data-ask="explain" data-ask-step="' + st.number + '">Explain status</button>' +
       '<button class="btn" data-ask="nested" data-ask-step="' + st.number + '" title="Copilot opens a nested session for this step and continues the flow when it reports back">Start in nested session</button></div>' +
       '<div class="muted">Sends a message to this chat as you.</div></div>';
-}function openDrawer(mission, step) {
+  const form = drawerControls.querySelector('form');
+  form?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const input = form.elements.estimateMinutes;
+    const button = form.querySelector('button');
+    const status = form.querySelector('[role="status"]');
+    const estimateMinutes = input.value ? input.valueAsNumber : null;
+    input.disabled = button.disabled = true;
+    status.textContent = 'Saving…';
+    try {
+      await api('./step-estimate', { method: 'POST', body: JSON.stringify({
+        step: st.number, title: st.title, missionStartedAt: found.startedAt, estimateMinutes,
+      }) });
+      status.textContent = 'Estimate saved.';
+      await (scope === 'session' ? refreshSession() : tick());
+    } catch (e) {
+      status.textContent = 'Could not save estimate: ' + e.message;
+    } finally {
+      input.disabled = button.disabled = false;
+    }
+  });
+}
+function openDrawer(mission, step) {
   lastFocus = document.activeElement;
   selected = { mission, step };
   drawer.hidden = false; scrim.hidden = false;

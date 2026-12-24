@@ -48,6 +48,14 @@ setInterval(updateDecisionTimeoutStatus, 1000);
 setInterval(refreshSession, 1500);
 setInterval(() => refreshDashboard(false), 5000);
 // Keep "so far" durations fresh while nothing else changes.
-setInterval(() => { if (scope !== 'dashboard' && (view === 'timeline' || selected) && !hasSelectionIn(document.body)) paint(); }, 30000);
+setInterval(() => {
+  if (!['mission', 'session'].includes(scope) || hasSelectionIn(document.body)) return;
+  if (view === 'timeline' || selected) paint();
+  else {
+    const eta = root.querySelector('#mission-eta span');
+    const finish = projectedFinish(scope === 'session' ? sessionFlow?.currentMission : lastState, Date.now());
+    if (eta && finish !== null) eta.textContent = stamp(finish);
+  }
+}, 30000);
 `;
 }

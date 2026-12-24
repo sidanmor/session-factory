@@ -20,6 +20,7 @@ export const MAX_FINISHED_RUNS = 50;
 export const FINISHED_RUN_STATUSES = ["completed", "stopped"];
 export const MAX_PLAN_HISTORY = 50;
 export const MAX_RETIRED_STEPS = 30;
+export const MAX_ESTIMATE_MINUTES = 525600;
 export const PLAN_CHANGE_SOURCES = ["agent", "user", "system"];
 
 /** Thrown when a file cannot be repaired and must be quarantined. */
@@ -27,6 +28,17 @@ export class SchemaError extends Error {}
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function isStepEstimate(value) {
+    return Number.isInteger(value) && value >= 1 && value <= MAX_ESTIMATE_MINUTES;
+}
+
+function cleanStepEstimate(step, repairs, label, isSubStep = false) {
+    if (step.estimateMinutes !== undefined && (isSubStep || !isStepEstimate(step.estimateMinutes))) {
+        repairs.push(`${label}.estimateMinutes was invalid; dropped.`);
+        delete step.estimateMinutes;
+    }
 }
 
 function defaultTurn() {
@@ -167,6 +179,7 @@ function cleanSteps(steps, repairs, label, isSubStep = false) {
             continue;
         }
         const step = { ...s };
+        cleanStepEstimate(step, repairs, `${label}[${i}]`, isSubStep);
         if (!STEP_STATUSES.includes(step.status)) {
             repairs.push(`${label}[${i}] status ${JSON.stringify(step.status)} reset to "pending".`);
             step.status = "pending";
@@ -354,6 +367,7 @@ export function validateState(input, now = new Date().toISOString()) {
             if (progress !== m.progress) repairs.push(`pastMissions[${i}] progress recomputed.`);
             const steps = m.steps.map((step, j) => {
                 if (!isObject(step)) return step;
+                cleanStepEstimate(step, repairs, `pastMissions[${i}].steps[${j}]`);
                 cleanSubSteps(step, repairs, `pastMissions[${i}].steps[${j}]`, true);
                 return step;
             });
@@ -465,6 +479,17 @@ function cleanPlanHistory(state, repairs) {
                 if (revision.diff != null && !isObject(revision.diff)) {
                     repairs.push(`${label}.diff was malformed; cleared.`);
                     revision.diff = null;
+                } else if (revision.diff?.estimateChanged !== undefined) {
+                    const changes = revision.diff.estimateChanged;
+                    const valid = Array.isArray(changes) ? changes.filter((change) =>
+                        isObject(change) && typeof change.title === "string"
+                        && (change.from === null || isStepEstimate(change.from))
+                        && (change.to === null || isStepEstimate(change.to))) : [];
+                    if (!Array.isArray(changes) || valid.length !== changes.length) {
+                        repairs.push(`${label}.diff.estimateChanged contained invalid estimates; dropped.`);
+                    }
+                    if (valid.length) revision.diff.estimateChanged = valid;
+                    else delete revision.diff.estimateChanged;
                 }
                 kept.push(revision);
             }
