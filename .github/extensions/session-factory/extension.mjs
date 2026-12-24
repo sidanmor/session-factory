@@ -217,7 +217,7 @@ function withState(workspacePath, mutate) {
         const current = await loadState(file, { repair: true });
         if (isReadOnlyState(current)) {
             throw new ReadOnlyStateError(
-                `This session's mission flow uses schema version ${current.version}, newer than this Session Factory supports. It is read-only; update Session Factory to change it.`,
+                `This session's mission flow uses schema version ${current.schemaVersion}, newer than this Session Factory supports. It is read-only; update Session Factory to change it.`,
             );
         }
         const next = await mutate(current);

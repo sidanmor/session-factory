@@ -7,16 +7,18 @@ import { dirname, join } from "node:path";
 import { getCatalogStage, isRemovedStageId } from "./stage-catalog.mjs";
 import {
     MAX_ACTIVITY,
+    SCHEMA_VERSION,
     STATE_VERSION,
     STEP_STATUSES,
     TURN_OUTCOMES,
     SchemaError,
+    isNewerFile,
     migrateState,
-    readVersion,
+    readSchemaVersion,
     validateState,
 } from "./schema.mjs";
 
-export { MAX_ACTIVITY, STATE_VERSION, STEP_STATUSES, TURN_OUTCOMES };
+export { MAX_ACTIVITY, SCHEMA_VERSION, STATE_VERSION, STEP_STATUSES, TURN_OUTCOMES };
 export const STALL_TURNS = 3;
 const MAX_PROMPT_CHARS = 120;
 const MAX_REPLY_CHARS = 240;
@@ -30,6 +32,7 @@ export function missionFilePath(workspacePath) {
 export function emptyState(now = new Date().toISOString()) {
     return {
         version: STATE_VERSION,
+        schemaVersion: SCHEMA_VERSION,
         mission: null,
         steps: [],
         blocker: null,
@@ -98,11 +101,11 @@ export async function loadStateDetailed(file, { repair = false, now = new Date()
     } catch (err) {
         return quarantine(`invalid JSON: ${err.message}`);
     }
-    const version = readVersion(raw);
+    const version = readSchemaVersion(raw);
     report.fromVersion = version;
     if (version === null) return quarantine("missing root object or invalid version");
 
-    if (version > STATE_VERSION) {
+    if (isNewerFile(raw)) {
         // Unknown newer shape: show a best-effort repaired view, never write it.
         let view;
         try {
@@ -110,13 +113,14 @@ export async function loadStateDetailed(file, { repair = false, now = new Date()
         } catch {
             view = structuredClone(raw);
         }
-        view.version = version;
+        view.version = raw.version;
+        view.schemaVersion = version;
         readOnlyStates.add(view);
         report.state = view;
         report.status = "newer";
         report.readOnly = true;
         report.warnings.push(
-            `mission-flow.json uses schema version ${version}, newer than this extension supports (${STATE_VERSION}); ` +
+            `mission-flow.json uses schema version ${version}, newer than this extension supports (${SCHEMA_VERSION}); ` +
             "it is loaded read-only. Update Session Factory to change the mission flow.",
         );
         return report;
@@ -149,7 +153,7 @@ export async function loadStateDetailed(file, { repair = false, now = new Date()
     } else if (report.migrations.length > 0) {
         report.status = "migrated";
         if (repair) {
-            const target = `${file}.v${version}.bak`;
+            const target = `${file}.schema${version}.bak`;
             await copyFile(file, target);
             report.backupPath = target;
             await saveState(file, state);
@@ -169,16 +173,16 @@ export async function loadState(file, { repair = false, onWarning } = {}) {
 }
 
 export async function saveState(file, state) {
-    if (isReadOnlyState(state) || (Number.isInteger(state?.version) && state.version > STATE_VERSION)) {
-        throw new ReadOnlyStateError(readOnlyMessage(state?.version));
+    if (isReadOnlyState(state) || isNewerFile(state)) {
+        throw new ReadOnlyStateError(readOnlyMessage(readSchemaVersion(state)));
     }
     let onDisk = null;
     try {
-        onDisk = readVersion(JSON.parse(await readFile(file, "utf-8")));
+        onDisk = JSON.parse(await readFile(file, "utf-8"));
     } catch {
         // Missing or unreadable files may be overwritten.
     }
-    if (onDisk !== null && onDisk > STATE_VERSION) throw new ReadOnlyStateError(readOnlyMessage(onDisk));
+    if (onDisk && isNewerFile(onDisk)) throw new ReadOnlyStateError(readOnlyMessage(readSchemaVersion(onDisk)));
     await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     await writeFile(tmp, JSON.stringify(state, null, 2), "utf-8");
@@ -186,7 +190,7 @@ export async function saveState(file, state) {
 }
 
 function readOnlyMessage(version) {
-    return `This session's mission flow was written by a newer Session Factory (schema version ${version}; this extension supports ${STATE_VERSION}). It is read-only here; update Session Factory to change it.`;
+    return `This session's mission flow was written by a newer Session Factory (schema version ${version}; this extension supports ${SCHEMA_VERSION}). It is read-only here; update Session Factory to change it.`;
 }
 
 function clone(state) {
@@ -1252,7 +1256,7 @@ export function summarize(state) {
     }
     return {
         exists: true,
-        ...(readOnly ? { readOnly, schemaVersion: state.version } : {}),
+        ...(readOnly ? { readOnly, schemaVersion: state.schemaVersion } : {}),
         ...missionSnapshot(state),
         activeStep: activeStep(state),
         stalledStep: stalledStep(state),

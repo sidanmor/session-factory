@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SchemaError, migrateState, readVersion, validateState } from "../schema.mjs";
+import { SchemaError, isNewerFile, migrateState, readSchemaVersion, validateState } from "../schema.mjs";
 import {
     ReadOnlyStateError,
+    SCHEMA_VERSION,
     STATE_VERSION,
     isReadOnlyState,
     loadState,
@@ -49,13 +50,20 @@ async function withDir(fn) {
 const write = (file, value) => writeFile(file, typeof value === "string" ? value : JSON.stringify(value), "utf-8");
 const read = async (file) => JSON.parse(await readFile(file, "utf-8"));
 
-test("readVersion treats a missing version as legacy 0 and rejects unusable ones", () => {
-    assert.equal(readVersion({ steps: [] }), 0);
-    assert.equal(readVersion({ version: "1" }), 1);
-    assert.equal(readVersion({ version: 2 }), 2);
-    assert.equal(readVersion({ version: "abc" }), null);
-    assert.equal(readVersion({ version: -1 }), null);
-    assert.equal(readVersion([]), null);
+// The load check used by Session Factory releases up to v0.8.0.
+const v080Accepts = (parsed) => parsed?.version === 1;
+
+test("readSchemaVersion prefers schemaVersion, falls back to version, and rejects unusable ones", () => {
+    assert.equal(readSchemaVersion({ steps: [] }), 0);
+    assert.equal(readSchemaVersion({ version: "1" }), 1);
+    assert.equal(readSchemaVersion({ version: 1, schemaVersion: 2 }), 2);
+    assert.equal(readSchemaVersion({ version: 1, schemaVersion: "x" }), null);
+    assert.equal(readSchemaVersion({ version: "abc" }), null);
+    assert.equal(readSchemaVersion({ version: -1 }), null);
+    assert.equal(readSchemaVersion([]), null);
+    assert.equal(isNewerFile({ version: 1, schemaVersion: SCHEMA_VERSION }), false);
+    assert.equal(isNewerFile({ version: 1, schemaVersion: SCHEMA_VERSION + 1 }), true);
+    assert.equal(isNewerFile({ version: STATE_VERSION + 1, schemaVersion: SCHEMA_VERSION }), true);
 });
 
 test("migrations run in order and a gap in the chain is an error", () => {
@@ -68,7 +76,8 @@ test("migrations run in order and a gap in the chain is an error", () => {
     assert.equal(from, 0);
     assert.deepEqual(applied, ["0->1", "1->2"]);
     assert.deepEqual(calls, ["0->1", "1->2"]);
-    assert.equal(state.version, 2);
+    assert.equal(state.schemaVersion, 2);
+    assert.equal(state.version, STATE_VERSION);
     assert.equal(state.b, true);
     assert.throws(() => migrateState({ version: 0 }, { migrations: [chain[1]], target: 2 }), SchemaError);
 });
@@ -76,7 +85,8 @@ test("migrations run in order and a gap in the chain is an error", () => {
 test("legacy v1 and unversioned files upgrade to the current version without repairs", () => {
     const { state, applied } = migrateState(legacyV1());
     assert.deepEqual(applied, ["1->2"]);
-    assert.equal(state.version, STATE_VERSION);
+    assert.equal(state.version, 1);
+    assert.equal(state.schemaVersion, SCHEMA_VERSION);
     assert.deepEqual(state.pastMissions[0].progress, { done: 1, total: 1 });
     assert.deepEqual(state.run.retryHistory, []);
     assert.deepEqual(state.run.history, []);
@@ -92,18 +102,21 @@ test("legacy v1 and unversioned files upgrade to the current version without rep
     assert.deepEqual(validateState(upgraded.state, NOW).repairs, []);
 });
 
-test("loading a legacy file migrates in memory; the write path keeps a backup and upgrades the file", async () => {
+test("loading a legacy file migrates in memory; the write path keeps a backup and upgrades it in a form v0.8.0 still accepts", async () => {
     await withDir(async (dir, file) => {
         await write(file, legacyV1());
         const view = await loadStateDetailed(file);
         assert.equal(view.status, "migrated");
-        assert.equal(view.state.version, STATE_VERSION);
-        assert.equal((await read(file)).version, 1, "plain reads never write");
+        assert.equal(view.state.schemaVersion, SCHEMA_VERSION);
+        assert.equal((await read(file)).schemaVersion, undefined, "plain reads never write");
 
         const upgraded = await loadStateDetailed(file, { repair: true });
         assert.equal(upgraded.status, "migrated");
-        assert.equal((await read(upgraded.backupPath)).version, 1);
-        assert.equal((await read(file)).version, STATE_VERSION);
+        assert.equal((await read(upgraded.backupPath)).schemaVersion, undefined);
+        const onDisk = await read(file);
+        assert.equal(onDisk.schemaVersion, SCHEMA_VERSION);
+        assert.equal(onDisk.version, 1);
+        assert.ok(v080Accepts(onDisk), "a v0.8.0 reader still accepts the migrated file");
         assert.equal((await loadStateDetailed(file)).status, "ok");
 
         const next = updateStep(upgraded.state, { step: 2, status: "done", evidence: "Built" });
@@ -114,7 +127,7 @@ test("loading a legacy file migrates in memory; the write path keeps a backup an
 
 test("a newer schema loads read-only and is never overwritten", async () => {
     await withDir(async (dir, file) => {
-        const future = { ...legacyV1(), version: STATE_VERSION + 1, futureField: { x: 1 } };
+        const future = { ...legacyV1(), schemaVersion: SCHEMA_VERSION + 1, futureField: { x: 1 } };
         await write(file, future);
         const original = await readFile(file, "utf-8");
         const warnings = [];
@@ -132,7 +145,7 @@ test("a newer schema loads read-only and is never overwritten", async () => {
 });
 
 test("unparseable or structurally hopeless files are quarantined, not crashed on", async () => {
-    for (const bad of ["{not json", "[1,2]", JSON.stringify({ version: "abc" }), JSON.stringify({ version: 2, steps: "oops" })]) {
+    for (const bad of ["{not json", "[1,2]", JSON.stringify({ version: "abc" }), JSON.stringify({ version: 1, schemaVersion: 2, steps: "oops" })]) {
         await withDir(async (dir, file) => {
             await write(file, bad);
             assert.equal(await loadState(file, { onWarning: () => {} }), null);
@@ -155,7 +168,7 @@ test("fixable corruption is repaired with a backup copy of the original", async 
     await withDir(async (dir, file) => {
         const corrupt = {
             ...legacyV1(),
-            version: STATE_VERSION,
+            schemaVersion: SCHEMA_VERSION,
             steps: [
                 { title: "Design", status: "active" },
                 { title: "Build", status: "active" },
@@ -199,5 +212,6 @@ test("files written by the current version load unchanged with no backups", asyn
         assert.deepEqual(report.repairs, []);
         assert.deepEqual(report.state, { ...state, pastMissions: [] });
         assert.deepEqual(await readdir(dir), ["mission-flow.json"]);
+        assert.ok(v080Accepts(await read(file)), "new files stay readable by v0.8.0");
     });
 });

@@ -1,8 +1,17 @@
 // Schema versioning for mission-flow.json: an ordered migration chain that
 // upgrades older files on load, and structural validation that repairs what it
 // can. Pure functions only; file handling (backups, quarantine) lives in store.mjs.
+//
+// Two fields carry versions:
+// - `version` is the file-format version and stays 1. Session Factory releases up
+//   to v0.8.0 accept only `version === 1` and replace anything else with a fresh
+//   flow on their next write, so changing it would let an older install destroy
+//   data. Bump it only for a change older readers truly cannot handle.
+// - `schemaVersion` drives the migration chain and the read-only-on-newer rule.
+//   Files without it are schema 0 (no `version` either) or schema 1.
 
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const STEP_STATUSES = ["pending", "active", "done", "blocked", "skipped"];
 export const TURN_OUTCOMES = ["completed", "interrupted", "error"];
 export const TURN_STATES = ["idle", "running"];
@@ -28,8 +37,8 @@ function snapshotProgress(steps) {
 }
 
 /**
- * Ordered migrations. Each upgrades a state from `from` to `to` (= from + 1)
- * and must tolerate any shape that version could have had on disk.
+ * Ordered schema migrations. Each upgrades a state from `from` to `to`
+ * (= from + 1) and must tolerate any shape that schema could have had on disk.
  */
 export const MIGRATIONS = [
     {
@@ -45,7 +54,7 @@ export const MIGRATIONS = [
             "Fill fields added after v1 shipped: pastMissions, activity, turn, blocker, timestamps, " +
             "archived mission progress and configured-run history arrays.",
         up: (state) => {
-            const next = { ...state, version: 2 };
+            const next = { ...state };
             next.mission ??= null;
             next.steps ??= [];
             next.blocker ??= null;
@@ -73,35 +82,54 @@ export const MIGRATIONS = [
     },
 ];
 
-/**
- * The on-disk version: 0 for unversioned legacy files, an integer for valid
- * versions, or null when the version field is unusable (corrupt).
- */
-export function readVersion(raw) {
-    if (!isObject(raw)) return null;
-    if (!("version" in raw) || raw.version === undefined) return 0;
-    const v = typeof raw.version === "string" && /^\d+$/.test(raw.version) ? Number(raw.version) : raw.version;
+function asInteger(value) {
+    const v = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
     return Number.isInteger(v) && v >= 0 ? v : null;
 }
 
 /**
- * Run the migration chain from the file's version up to `target`.
- * Returns { state, from, applied } where applied lists "a->b" steps.
+ * The file's schema version: `schemaVersion` when present, otherwise derived
+ * from `version` (missing = 0). Returns null when the root or either field is
+ * unusable (corrupt).
  */
-export function migrateState(raw, { migrations = MIGRATIONS, target = STATE_VERSION } = {}) {
-    const from = readVersion(raw);
+export function readSchemaVersion(raw) {
+    if (!isObject(raw)) return null;
+    if (raw.schemaVersion !== undefined) {
+        const schema = asInteger(raw.schemaVersion);
+        return schema !== null && schema >= 1 ? schema : null;
+    }
+    if (raw.version === undefined) return 0;
+    return asInteger(raw.version);
+}
+
+/** True when a file was written by a newer schema or file format than this code knows. */
+export function isNewerFile(raw) {
+    const schema = readSchemaVersion(raw);
+    if (schema !== null && schema > SCHEMA_VERSION) return true;
+    const format = asInteger(raw?.version);
+    return raw?.schemaVersion !== undefined && format !== null && format > STATE_VERSION;
+}
+
+/**
+ * Run the migration chain from the file's schema version up to `target`.
+ * Returns { state, from, applied } where applied lists "a->b" steps. The result
+ * always carries `version: STATE_VERSION` and `schemaVersion: target`.
+ */
+export function migrateState(raw, { migrations = MIGRATIONS, target = SCHEMA_VERSION } = {}) {
+    const from = readSchemaVersion(raw);
     if (from === null) throw new SchemaError("mission-flow.json has no usable root object or version.");
-    if (from > target) throw new SchemaError(`Cannot migrate down from version ${from} to ${target}.`);
+    if (from > target) throw new SchemaError(`Cannot migrate down from schema ${from} to ${target}.`);
     let state = structuredClone(raw);
     const applied = [];
     for (let v = from; v < target; v++) {
         const step = migrations.find((m) => m.from === v);
-        if (!step || step.to !== v + 1) throw new SchemaError(`No migration from version ${v} to ${v + 1}.`);
+        if (!step || step.to !== v + 1) throw new SchemaError(`No migration from schema ${v} to ${v + 1}.`);
         state = step.up(state);
         if (!isObject(state)) throw new SchemaError(`Migration ${v}->${v + 1} did not return an object.`);
-        state.version = step.to;
         applied.push(`${v}->${step.to}`);
     }
+    state.version = STATE_VERSION;
+    state.schemaVersion = target;
     return { state, from, applied };
 }
 
