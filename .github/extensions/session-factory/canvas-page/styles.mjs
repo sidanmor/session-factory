@@ -204,6 +204,9 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .empty p { margin: 0 0 10px; }
   .run-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
   .run-head h2 { margin: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .run-comparison { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .run-comparison th, .run-comparison td { padding: 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--border); }
+  .run-comparison thead th:first-child { width: 20%; }
   .run-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
   .decision-timeouts { padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--warn); }
 `;

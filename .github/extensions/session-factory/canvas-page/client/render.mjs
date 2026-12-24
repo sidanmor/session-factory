@@ -103,7 +103,8 @@ function renderFactory(s) {
   const live = run && ['running', 'paused', 'awaiting_approval'].includes(run.status);
   const head = pageHead('Session Factory', '',
     (live ? '' : '<button class="btn primary" data-start-default>Start default configuration</button>') +
-    '<button class="btn" data-open-configurations>Configurations</button>') +
+    '<button class="btn" data-open-configurations>Configurations</button>' +
+    '<button class="btn" data-open-run-history>Run history</button>') +
     '<p class="sub">The full pipeline, from planning and implementation to deployment and validation. ' +
     'Session Factory runs one stage at a time; the agent tracks its own work for each stage in Current Mission.</p>';
   if (!run) {

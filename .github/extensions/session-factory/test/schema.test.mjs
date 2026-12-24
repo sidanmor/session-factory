@@ -8,12 +8,17 @@ import {
     ReadOnlyStateError,
     SCHEMA_VERSION,
     STATE_VERSION,
+    completeConfiguredStage,
+    editConfiguredRun,
     isReadOnlyState,
     loadState,
     loadStateDetailed,
     recordPrompt,
+    replayConfiguredRun,
     saveState,
     setPlan,
+    startConfiguredRun,
+    stopConfiguredRun,
     summarize,
     updateStep,
 } from "../store.mjs";
@@ -100,6 +105,46 @@ test("legacy v1 and unversioned files upgrade to the current version without rep
     assert.deepEqual(upgraded.applied, ["0->1", "1->2"]);
     assert.deepEqual(upgraded.state.turn, { state: "idle", lastOutcome: null, planChangedThisTurn: false });
     assert.deepEqual(validateState(upgraded.state, NOW).repairs, []);
+});
+
+test("configured run history, revisions, evidence and replay provenance round-trip through schema validation", async () => {
+    const stage = { id: "build", title: "Build", instructions: "Build the feature", completionCriterion: "Build passes" };
+    const configuration = { id: "config", name: "Feature", revision: 3, stages: [stage] };
+    let state = startConfiguredRun(null, configuration, { runId: "original", attemptId: "one" }, NOW);
+    state = editConfiguredRun(state, [{ ...stage, instructions: "Live edit" }], NOW);
+    state = completeConfiguredStage(state, { stageId: stage.id, attemptId: "one", evidence: "Passed" }, NOW);
+    state = replayConfiguredRun(state, "original", { runId: "replay", attemptId: "two" }, NOW);
+    state = stopConfiguredRun(state, NOW);
+
+    await withDir(async (_dir, file) => {
+        await saveState(file, state);
+        const loaded = await loadStateDetailed(file);
+        assert.equal(loaded.status, "ok");
+        const [replay, original] = loaded.state.runHistory;
+        assert.deepEqual(loaded.state.runHistory, JSON.parse(JSON.stringify(state.runHistory)));
+        assert.equal(replay.replayedFromRunId, "original");
+        assert.equal(original.revision, 2);
+        assert.equal(original.stages[0].attemptHistory[0].evidence, "Passed");
+        assert.equal(original.stages[0].attemptHistory[0].revision, 1);
+        const again = replayConfiguredRun(loaded.state, "original", { runId: "again", attemptId: "three" }, NOW);
+        assert.equal(again.run.stages[0].instructions, stage.instructions);
+    });
+});
+
+test("validation drops malformed history and never replays a partial pinned snapshot", () => {
+    const stage = { id: "build", title: "Build", instructions: "Build", completionCriterion: "Passed" };
+    const initial = startConfiguredRun(null, { id: "config", name: "Feature", stages: [stage] },
+        { runId: "original", attemptId: "one" }, NOW);
+    const stopped = stopConfiguredRun(initial, NOW);
+    const original = stopped.runHistory[0];
+    stopped.runHistory = [{ ...original, pinnedStages: [stage, { ...stage, id: "review", requires: ["missing"] }] },
+        null, original, initial.run];
+    const { state, repairs } = validateState(stopped, NOW);
+    assert.equal(state.runHistory.length, 1);
+    assert.match(repairs.join(" "), /pinnedStages was malformed; replay disabled/);
+    assert.throws(() => replayConfiguredRun(state, "original", { runId: "again", attemptId: "two" }),
+        /did not retain its original stage definitions/);
+    assert.deepEqual(validateState(state, NOW).repairs, []);
 });
 
 test("loading a legacy file migrates in memory; the write path keeps a backup and upgrades it in a form v0.8.0 still accepts", async () => {

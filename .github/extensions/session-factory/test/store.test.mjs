@@ -11,6 +11,7 @@ import {
     approveConfiguredStage,
     completeConfiguredStage,
     configuredStagePrompt,
+    configuredRunHistory,
     carryLinks,
     childIds,
     confirmConfiguredDispatch,
@@ -30,6 +31,7 @@ import {
     recordPrompt,
     recordTurnEnd,
     recoverConfiguredRun,
+    replayConfiguredRun,
     resolveConfiguredRunSuggestion,
     resumeConfiguredRun,
     requestConfiguredRunPause,
@@ -45,6 +47,7 @@ import {
     stopConfiguredRun,
     suggestConfiguredRunEdit,
     summarize,
+    summarizeConfiguredRunHistory,
     summarizeSession,
     updateStep,
 } from "../store.mjs";
@@ -613,6 +616,100 @@ test("configured run pins stages and advances only on a matching evidence report
     assert.equal(state.run.stages[1].dispatchState, "ready");
     assert.equal(state.run.status, "running");
 });
+
+    test("finished runs survive disk reload, a later run, and a new mission", async (t) => {
+        const dir = await mkdtemp(join(tmpdir(), "sf-run-history-"));
+        t.after(() => rm(dir, { recursive: true, force: true }));
+        const file = missionFilePath(dir);
+        const single = { ...config, stages: config.stages.slice(0, 1) };
+        let state = startConfiguredRun(plan(), single, { runId: "first", attemptId: "a" });
+        assert.deepEqual(configuredRunHistory(state), []);
+        state = completeConfiguredStage(state, { stageId: "investigate", attemptId: "a", evidence: "Verified files" });
+        assert.equal(configuredRunHistory(state)[0].status, "completed");
+        state = startConfiguredRun(state, single, { runId: "second", attemptId: "b" });
+        state = stopConfiguredRun(state);
+        state = setPlan(state, { mission: "Next mission", steps: ["Plan"], newMission: true });
+        await saveState(file, state);
+        const runs = configuredRunHistory(await loadState(file));
+        assert.deepEqual(runs.map(({ id, status }) => [id, status]), [["second", "stopped"], ["first", "completed"]]);
+        assert.equal(runs[1].stages[0].attemptHistory[0].evidence, "Verified files");
+        assert.equal(runs[0].stages[0].attemptHistory[0].outcome, "stopped");
+    });
+
+    test("comparison totals attempt duration and retains retries, revisions and removed-stage evidence", () => {
+        const at = (second) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+        const [investigate, implement, verify] = config.stages;
+        const stages = [investigate, { ...implement, retryTargetId: investigate.id }, verify];
+        let state = startConfiguredRun(null, { ...config, stages }, { runId: "first", attemptId: "a" }, at(0));
+        state = completeConfiguredStage(state, { stageId: investigate.id, attemptId: "a", evidence: "Checked" }, at(2));
+        state = prepareConfiguredStage(state, "b", at(3));
+        state = failConfiguredStage(state, { stageId: implement.id, attemptId: "b", evidence: "Failed checks" }, at(6));
+        state = editConfiguredRun(state, [investigate, verify], at(7));
+        state = prepareConfiguredStage(state, "c", at(10));
+        state = completeConfiguredStage(state, { stageId: investigate.id, attemptId: "c", evidence: "Fixed" }, at(14));
+        state = stopConfiguredRun(state, at(15));
+        const [run] = summarizeConfiguredRunHistory(state);
+        const [first, pending, removed] = run.stages;
+        assert.deepEqual([first.durationMs, first.retries, first.status], [6000, 1, "done"]);
+        assert.deepEqual(first.attempts.map(({ revision, evidence }) => [revision, evidence]), [[1, "Checked"], [2, "Fixed"]]);
+        assert.equal(pending.durationMs, null);
+        assert.deepEqual([removed.id, removed.status, removed.durationMs, removed.attempts[0].evidence],
+            [implement.id, "removed", 3000, "Failed checks"]);
+        assert.equal(run.revisions[0].revision, 1);
+    });
+
+    test("replay starts fresh from launch definitions, including custom approval and retry routing", () => {
+        const [investigate, implement] = config.stages;
+        const gate = { ...investigate, manualApproval: true, userInput: "Which release?" };
+        const stages = [gate, { ...implement, requires: [gate.id], retryTargetId: gate.id }];
+        let state = startConfiguredRun(null, { ...config, stages }, { mission: "Release", runId: "first", attemptId: "a" });
+        state = approveConfiguredStage(state, "b");
+        state = editConfiguredRun(state, [gate, { ...stages[1], instructions: "Live edit" }]);
+        state = stopConfiguredRun(state);
+        const replayed = replayConfiguredRun(state, "first", { runId: "second", attemptId: "c" });
+        assert.equal(replayed.run.replayedFromRunId, "first");
+        assert.deepEqual([replayed.run.configurationRevision, replayed.run.revision, replayed.run.mission], [3, 1, "Release"]);
+        assert.equal(replayed.run.status, "awaiting_approval");
+        assert.equal(replayed.run.stages[0].attemptHistory.length, 0);
+        assert.equal(stageUserInput(replayed.run.stages[0]), "Which release?");
+        assert.equal(replayed.run.stages[1].instructions, implement.instructions);
+        assert.equal(replayed.run.stages[1].retryTargetId, gate.id);
+        assert.throws(() => replayConfiguredRun(replayed, "first", { runId: "third", attemptId: "d" }), /already active/);
+        assert.throws(() => replayConfiguredRun(state, "missing", { runId: "third", attemptId: "d" }), /Unknown finished run/);
+        const legacy = structuredClone(state);
+        delete legacy.runHistory;
+        delete legacy.run.pinnedStages;
+        assert.equal(summarizeConfiguredRunHistory(legacy)[0].canReplay, false);
+        assert.throws(() => replayConfiguredRun(legacy, "first", { runId: "third", attemptId: "d" }), /original stage definitions/);
+        legacy.run.revision = 1;
+        assert.equal(replayConfiguredRun(legacy, "first", { runId: "third", attemptId: "d" }).run.replayedFromRunId, "first");
+    });
+
+    test("final approval and production rollback both enter history", () => {
+        const approval = startConfiguredRun(null, {
+            ...config, stages: [{ ...config.stages[0], manualApproval: true }],
+        }, { runId: "approval", attemptId: "unused" });
+        const approved = approveConfiguredStage(approval, "unused");
+        assert.equal(configuredRunHistory(approved)[0].stages[0].attemptHistory[0].outcome, "approved");
+
+        let state = catalogRunAt("prod-env-deployment");
+        state = prepareConfiguredStage(state, "prod");
+        state = failConfiguredStage(state, { stageId: "prod-env-deployment", attemptId: "prod", evidence: "Deploy failed" });
+        state = recordConfiguredRollback(state, "Verified rollback");
+        const [run] = summarizeConfiguredRunHistory(state);
+        assert.equal(run.status, "stopped");
+        assert.equal(run.resolution.evidence, "Verified rollback");
+    });
+
+    test("history keeps the 50 newest finished runs", () => {
+        const single = { ...config, stages: config.stages.slice(0, 1) };
+        let state;
+        for (let i = 0; i < 51; i++) {
+            state = stopConfiguredRun(startConfiguredRun(state, single, { runId: `run-${i}`, attemptId: `attempt-${i}` }));
+        }
+        assert.deepEqual(configuredRunHistory(state).map((run) => run.id),
+            Array.from({ length: 50 }, (_, i) => `run-${50 - i}`));
+    });
 
 test("catalog selection enforces prerequisites and preserves catalog retry routes", () => {
     assert.throws(() => buildCatalogStages(["test-env-validation"]), /requires Test env deployment/);

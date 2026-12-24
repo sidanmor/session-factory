@@ -59,6 +59,7 @@ import {
     recordCompletionSignals,
     recordTurnEnd,
     recoverConfiguredRun,
+    replayConfiguredRun,
     resolveConfiguredRunSuggestion,
     resumeConfiguredRun,
     requestConfiguredRunPause,
@@ -72,6 +73,7 @@ import {
     shouldProcessSessionIdle,
     startConfiguredRun,
     stopConfiguredRun,
+    summarizeConfiguredRunHistory,
     suggestConfiguredRunEdit,
     summarize,
     summarizeSession,
@@ -819,7 +821,16 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
             }
             if (url.pathname === "/run") {
                 const current = ws ? await loadState(missionFilePath(ws)) : null;
-                if (req.method === "GET") return sendJson(200, { run: current?.run ?? null });
+                if (req.method === "GET") {
+                    if (url.searchParams.has("history")) {
+                        return sendJson(200, {
+                            runs: summarizeConfiguredRunHistory(current),
+                            active: ["running", "paused", "awaiting_approval"].includes(current?.run?.status),
+                            readOnly: isReadOnlyState(current),
+                        });
+                    }
+                    return sendJson(200, { run: current?.run ?? null });
+                }
                 if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
                 if (!ws || !live) return sendJson(400, { error: "This session has no workspace." });
                 const body = await readJsonBody(req, 180000);
@@ -832,6 +843,12 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                         dispatchAttemptId = randomUUID();
                         next = await withState(ws, (cur) => startConfiguredRun(cur, configuration, {
                             mission: body.mission,
+                            runId: randomUUID(),
+                            attemptId: dispatchAttemptId,
+                        }));
+                    } else if (body.action === "replay") {
+                        dispatchAttemptId = randomUUID();
+                        next = await withState(ws, (cur) => replayConfiguredRun(cur, String(body.runId ?? ""), {
                             runId: randomUUID(),
                             attemptId: dispatchAttemptId,
                         }));
