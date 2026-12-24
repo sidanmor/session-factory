@@ -272,6 +272,7 @@ function openCustomStages(sources, editingStage = null) {
     '<label class="setting">Summary (optional)<input class="txt" id="stage-summary" maxlength="200" value="' + esc(editingStage?.summary || '') + '" placeholder="Deploy the reviewed change to dev." /></label>' +
     '<label class="setting">Instructions for the agent<textarea class="txt" id="stage-instructions" rows="3" maxlength="4000" placeholder="Deploy the reviewed change to the dev environment.">' + esc(editingStage?.instructions || '') + '</textarea></label>' +
     '<label class="setting">Done when<textarea class="txt" id="stage-criterion" rows="2" maxlength="1000" placeholder="The dev deployment is healthy and its version is recorded.">' + esc(editingStage?.completionCriterion || '') + '</textarea></label>' +
+    '<label class="setting">Parallel group (optional)<input class="txt" id="stage-parallel-group" maxlength="80" placeholder="e.g. checks" value="' + esc(editingStage?.parallelGroup || '') + '"></label>' +
     '<label class="setting">Place after<select id="stage-after">' + options(editingStage ? editingStage.after : 'automated-checks', 'At the start') + '</select></label>' +
     '<fieldset class="setting"><legend>Requires (must also be selected, and come earlier)</legend><div class="catalog-picker" id="stage-requires">' +
     others.map((stage) => '<label class="catalog-option"><input type="checkbox" data-stage-require value="' + esc(stage.id) + '"' +
@@ -346,6 +347,7 @@ function openCustomStages(sources, editingStage = null) {
             summary: document.getElementById('stage-summary').value,
             instructions: document.getElementById('stage-instructions').value,
             completionCriterion: document.getElementById('stage-criterion').value,
+            parallelGroup: document.getElementById('stage-parallel-group').value.trim(),
             after: document.getElementById('stage-after').value || null,
             requires: [...document.querySelectorAll('[data-stage-require]:checked')].map((input) => input.value),
             retryTargetId: document.getElementById('stage-retry').value || null,
@@ -367,8 +369,8 @@ async function openRunEditor() {
       '<label class="setting">Ordered stages JSON<textarea class="txt json" id="run-stages" spellcheck="false"></textarea></label>' +
       '<div class="controls"><div class="line"><button class="btn primary" id="run-edit-save">Apply flow revision</button><span class="msg" id="run-edit-msg" aria-live="polite"></span></div></div>');
     document.getElementById('run-stages').value = JSON.stringify(run.stages.map(({ id, title, instructions, completionCriterion,
-      summary, requires, retryTargetId, manualApproval, userInput, when }) => ({
-      id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput, when,
+      summary, requires, retryTargetId, manualApproval, userInput, when, parallelGroup }) => ({
+      id, title, instructions, completionCriterion, summary, requires, retryTargetId, manualApproval, userInput, when, parallelGroup,
     })), null, 2);
     document.getElementById('run-edit-save').addEventListener('click', async () => {
       const message = document.getElementById('run-edit-msg');

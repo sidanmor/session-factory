@@ -286,9 +286,15 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
   saved custom-stage configurations remain available in the legacy editor. New runs from catalog
   configurations use the current built-in instructions; custom instructions are preserved.
   Starting a run pins its stage definitions; later changes to the catalog or saved configuration
-  affect future runs only. Session Factory sends one stage at a time through the
-  joined session. Dispatched stages advance only after `mission_flow_complete_configured_stage` receives the
-  matching stage/attempt IDs and evidence; conditional stages can be skipped before dispatch. When the first stage runs, the agent shows the whole flow
+  affect future runs only. By default, Session Factory sends one stage at a time through the
+  joined session and advances only after `mission_flow_complete_configured_stage` receives the
+  matching stage/attempt IDs and evidence. Consecutive selected stages with the same
+  `parallelGroup` instead fan out to coordinated nested worktree sessions. The graph shows each
+  branch and its child session, then joins only after every branch reports completion with
+  evidence or is skipped by its condition. Conditions are evaluated in the parent before launch;
+  an all-skipped group joins without starting any children. Use groups for independent work. Child worktrees start from the parent's
+  checked-out Git branch (commit changes first); they are not merged automatically.
+  When the first stage runs, the agent shows the whole flow
   in chat. Stages that need your input ask for it in chat with `ask_user` instead of guessing:
   Feature plan asks what feature to build, and the test and production deployment stages ask which
   target and authorized deployment workflow to use. The agent asks only for details that aren't
@@ -316,6 +322,9 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
   - **Place after**: the stage this one comes right after.
   - **Requires**: earlier stages that must also be selected.
   - **On failure, return to**: an optional retry route to an earlier stage.
+  - **Parallel group**: an optional identifier such as `checks`. Give consecutive selected stages
+    the same identifier to run them together. Group members cannot require or retry a sibling,
+    be approval gates, or have an initial user-input question.
   - **Approval gate**: the run waits for your explicit approval before continuing.
   - **Question to ask you first**: optional.
   - **Run when**: optional. Choose one condition in the editor, or set a `when` object in the stage JSON:
@@ -363,11 +372,15 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
     "defaultConfigurationId": "config-…",
     "customStages": [
       { "id": "custom-dev-env-deployment", "title": "Dev env deployment", "after": "automated-checks",
-        "instructions": "…", "completionCriterion": "…", "userInput": "Which dev environment?" }
+        "instructions": "…", "completionCriterion": "…", "userInput": "Which dev environment?" },
+      { "id": "custom-lint", "title": "Lint", "after": "implementation", "parallelGroup": "checks",
+        "instructions": "Run the repository linter.", "completionCriterion": "The linter passed.", "retryTargetId": "implementation" },
+      { "id": "custom-tests", "title": "Tests", "after": "custom-lint", "parallelGroup": "checks",
+        "instructions": "Run the focused tests.", "completionCriterion": "The focused tests passed.", "retryTargetId": "implementation" }
     ],
     "configurations": [
       { "id": "config-…", "name": "Release", "revision": 1,
-        "stageIds": ["feature-plan", "implementation", "custom-dev-env-deployment"] }
+        "stageIds": ["feature-plan", "implementation", "custom-lint", "custom-tests"] }
     ]
   }
   ```
@@ -380,9 +393,18 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
   Stages keep their IDs when renamed or reordered, and each dispatched stage records the flow
   revision it used. *Restart stage* invalidates the current attempt at the next turn boundary
   and then sends a new attempt with the latest flow. Pausing also takes effect after the current
-  attempt; stopping prevents further dispatch but cannot cancel an agent turn already in progress.
+  sequential attempt; *Pause group* pauses flow advancement immediately without stopping children.
+  Started group membership and branch retry routes cannot be changed. Stopping prevents further
+  dispatch but cannot cancel agent turns already in progress.
 - **Recovery.** If the extension restarts while a stage may have been sent, the run pauses rather
-  than replaying uncertain work. The user can inspect the session and explicitly resume/retry.
+  than replaying uncertain work. A parallel launch that isn't fully confirmed also pauses. Before
+  resuming, inspect unfinished child sessions and stop any work that should not run twice. Resume
+  keeps successful branch evidence and starts new attempts for unreported branches (or retries
+  failed branches if the group already finished without a retry route); old child reports cannot
+  advance them. If a branch reports failure, the run waits for its siblings
+  to report before taking a retry route. If several fail, the first failed branch in flow order
+  determines the route. If it has no route, the flow pauses for review. If a child stops without a
+  report, use *Pause group* to inspect it and resume explicitly.
   A normal manual mission flow remains unchanged and is not automatically executed.
 - **Run history and replay.** In the **Session Factory** view, open **Run history** to inspect
   the latest 50 completed or stopped runs in this session, including rollbacks, flow revisions,
