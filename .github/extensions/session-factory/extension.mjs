@@ -41,6 +41,7 @@ import {
     confirmConfiguredDispatch,
     createDraft,
     editConfiguredRun,
+    emptyState,
     failConfiguredStage,
     loadState,
     missionFilePath,
@@ -74,6 +75,10 @@ import {
 } from "./store.mjs";
 import { SCOPES, VIEWS, isValidDecisionTimeoutSeconds, loadSettings, saveSettings } from "./settings.mjs";
 import { recommendedFormValues, submitRecommendedDecision } from "./decisions.mjs";
+import {
+    isSupervisorRequest, reviewSupervisorTurn, shouldReviewSupervisorTurn,
+    SUPERVISOR_MODES, SUPERVISOR_PREFIX, supervisorSnapshot,
+} from "./supervisor.mjs";
 import { renderPage } from "./canvas-page.mjs";
 import { extractActivity, hasActivity } from "./activity.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
@@ -97,6 +102,7 @@ const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
 const NUDGE_PREFIX = "[Session Factory]";
 const ASK_PREFIX = "[Session Flow]";
 const RUN_PREFIX = "[Session Factory run]";
+const INTERNAL_PROMPT_PREFIXES = [NUDGE_PREFIX, RUN_PREFIX, ASK_PREFIX];
 const ASK_ACTIONS = {
     continue: (n, title) => `Continue working on step ${n}: "${title}". Keep the mission flow updated.`,
     verify: (n, title) => `Verify step ${n}: "${title}". Check the real state (files, tests, git); if it is complete, mark it done with evidence, otherwise say what is missing.`,
@@ -116,6 +122,9 @@ let activeRunMessageId = null;
 let lastRootAssistantMessageId = null;
 let autopilotStopped = false;
 let runDispatchPending = false;
+let supervisorRequestId = null;
+let supervisorConfiguredTurn = false;
+let supervisorEpoch = 0;
 const dispatchingAttempts = new Set();
 const pendingDecisionTimeouts = new Map();
 const completedDecisionRequestIds = new Set();
@@ -395,7 +404,7 @@ async function readUserRequests(s) {
         .filter((e) => e.type === "user.message" && !e.agentId)
         .filter((e) => (!e.data?.source || e.data.source === "user") && !e.data?.isAutopilotContinuation)
         .map((e) => ({ at: e.timestamp, text: String(e.data?.content ?? "") }))
-        .filter(({ text }) => text.trim() && !text.startsWith(NUDGE_PREFIX) && !text.startsWith(RUN_PREFIX));
+        .filter(({ text }) => text.trim() && ![...INTERNAL_PROMPT_PREFIXES, SUPERVISOR_PREFIX].some((prefix) => text.startsWith(prefix)));
 }
 
 let requestsCache;
@@ -438,11 +447,13 @@ async function ensureDraft(s, currentPrompt) {
 // exists, so sessions that never use the mission flow get no state file.
 async function trackPrompt(prompt) {
     const ws = workspaceOrNull(session);
-    if (!ws || String(prompt ?? "").startsWith(NUDGE_PREFIX) || String(prompt ?? "").startsWith(RUN_PREFIX)) return undefined;
+    const text = String(prompt ?? "");
+    if (!ws || [NUDGE_PREFIX, RUN_PREFIX, SUPERVISOR_PREFIX].some((prefix) => text.startsWith(prefix))) return undefined;
     const { autoMissionFlow: auto } = await loadSettings();
     const next = auto
         ? await ensureDraft(session, prompt)
         : await withState(ws, (cur) => (cur?.mission ? recordPrompt(cur, prompt) : cur));
+    supervisorConfiguredTurn ||= ["running", "paused", "awaiting_approval"].includes(next?.run?.status);
     return contextReminder(next, { auto });
 }
 
@@ -657,7 +668,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
             const ws = workspaceOrNull(live);
             const url = new URL(req.url ?? "/", "http://127.0.0.1");
             const authorized = req.headers["x-session-factory-token"] === token;
-            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session"];
+            const protectedRoutes = ["/session-flow", "/ask", "/templates", "/configurations", "/run", "/export", "/dashboard", "/open-session", "/supervisor"];
             if (protectedRoutes.includes(url.pathname) && !authorized) {
                 sendJson(403, { error: "forbidden" });
                 return;
@@ -675,6 +686,14 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 sendJson(200, { ...(await sessionSummary()), settings: await loadSettings() });
                 return;
             }
+            if (url.pathname === "/supervisor" && req.method === "POST") {
+                if (!ws) return sendJson(400, { error: "This session has no workspace." });
+                const { mode } = await readJsonBody(req);
+                if (!SUPERVISOR_MODES.includes(mode)) return sendJson(400, { error: "Unknown supervisor mode." });
+                supervisorEpoch++;
+                const state = await withState(ws, (cur) => ({ ...(cur ?? emptyState()), supervisorMode: mode }));
+                return sendJson(200, supervisorSnapshot(state));
+            }
             if (url.pathname === "/ask" && req.method === "POST") {
                 const body = await readJsonBody(req);
                 const build = Object.hasOwn(ASK_ACTIONS, body.action) ? ASK_ACTIONS[body.action] : null;
@@ -685,6 +704,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 // Send through the joined session: the canvas host's session handle
                 // accepts send() but never delivers the prompt to the chat.
                 const target = session && session.sessionId === live.sessionId ? session : live;
+                supervisorEpoch++;
                 await target.send({ prompt: `${ASK_PREFIX} ${build(Number(body.step), step.title, state)}` });
                 sendJson(200, { sent: true });
                 return;
@@ -847,6 +867,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 sendJson(200, {
                     ...summarize(state),
                     ...nested,
+                    ...(ws && authorized ? { supervisor: supervisorSnapshot(state) } : {}),
                     decisionTimeouts: settings.autoAnswerRecommendedChoices ? decisionTimeoutSnapshot() : [],
                     settings,
                 });
@@ -939,6 +960,8 @@ session = await joinSession({
     hooks: {
         handlers: {
             onUserPromptSubmitted: async (input) => {
+                supervisorEpoch++;
+                supervisorConfiguredTurn = false;
                 const reminder = await trackPrompt(input.prompt);
                 return reminder ? { additionalContext: reminder } : undefined;
             },
@@ -986,6 +1009,8 @@ session = await joinSession({
 session.on("user.message", (event) => {
     requestsCache = undefined;
     if (event.agentId) return;
+    supervisorEpoch++;
+    supervisorRequestId = isSupervisorRequest(event, INTERNAL_PROMPT_PREFIXES) ? event.data.messageId : null;
     const from = agentSourceId(event.data?.source);
     if (!from) return;
     linkFromMessage(from, event).catch((err) =>
@@ -994,10 +1019,20 @@ session.on("user.message", (event) => {
 });
 session.on("abort", (event) => {
     if (event.agentId) return;
+    supervisorEpoch++;
+    supervisorRequestId = null;
     pendingOutcome = { outcome: "interrupted", detail: event.data?.reason };
+});
+session.on("assistant.turn_start", (event) => {
+    if (!event.agentId) supervisorEpoch++;
+});
+session.on("session.mode_changed", (event) => {
+    if (!event.agentId) supervisorEpoch++;
 });
 session.on("session.autopilot_stopped", (event) => {
     if (event.agentId) return;
+    supervisorEpoch++;
+    supervisorRequestId = null;
     autopilotStopped = true;
     const reason = event.data?.reason;
     if (reason === "aborted") pendingOutcome = { outcome: "interrupted", detail: reason };
@@ -1005,6 +1040,8 @@ session.on("session.autopilot_stopped", (event) => {
 });
 session.on("session.error", (event) => {
     if (event.agentId) return;
+    supervisorEpoch++;
+    supervisorRequestId = null;
     pendingOutcome ??= { outcome: "error", detail: event.data?.errorType };
 });
 session.on("session.idle", (event) => {
@@ -1012,9 +1049,14 @@ session.on("session.idle", (event) => {
     const autopilotStoppedForEvent = autopilotStopped;
     autopilotStopped = false;
     const result = pendingOutcome ?? (event.data?.aborted ? { outcome: "interrupted" } : { outcome: "completed" });
+    const epoch = supervisorEpoch;
+    const requestId = supervisorRequestId;
+    const wasConfiguredTurn = supervisorConfiguredTurn;
+    const review = shouldReviewSupervisorTurn(requestId, lastRootAssistantMessageId, result.outcome, event.data?.mode);
     const ws = workspaceOrNull(session);
     (ws ? loadState(missionFilePath(ws)) : Promise.resolve(null))
         .then((state) => {
+            const configuredTurn = wasConfiguredTurn || ["running", "paused", "awaiting_approval"].includes(state?.run?.status);
             if (!shouldProcessSessionIdle(state?.run, {
                 mode: event.data?.mode,
                 autopilotStopped: autopilotStoppedForEvent,
@@ -1028,11 +1070,26 @@ session.on("session.idle", (event) => {
             pendingOutcome = null;
             activeRunMessageId = null;
             return trackTurnEnd(result.outcome, result.detail)
-                .then(() => handleConfiguredTurnEnd(session, result.outcome));
+                .then(() => handleConfiguredTurnEnd(session, result.outcome))
+                .then(async () => {
+                    if (!ws || !review || epoch !== supervisorEpoch) return;
+                    const isCurrent = () => epoch === supervisorEpoch && !runDispatchPending;
+                    try {
+                        await reviewSupervisorTurn({
+                            requestId, isCurrent, configuredTurn,
+                            updateState: (mutate) => withState(ws, mutate),
+                            rpc: session.rpc,
+                            send: (message) => session.send(message),
+                        });
+                    } catch (err) {
+                        await session.log(`session-factory: supervisor follow-up failed: ${err.message}`, { level: "warning" });
+                    }
+                });
         })
         .catch((err) => session?.log(`session-factory: failed to advance configured run: ${err.message}`, { level: "warning" }));
 });
 session.on("elicitation.requested", (event) => {
+    if (!event.agentId) supervisorEpoch++;
     scheduleDecisionTimeout(event).catch((err) =>
         session?.log(`session-factory: could not schedule the decision timeout: ${err.message}`, { level: "warning" }),
     );

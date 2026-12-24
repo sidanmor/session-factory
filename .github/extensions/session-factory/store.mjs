@@ -74,6 +74,18 @@ function addActivity(state, kind, text, now) {
     }
 }
 
+export function recordSupervisorDelivery(prev, recommendation, delivery, detail, now = new Date().toISOString()) {
+    if (!prev) return prev;
+    const state = clone(prev);
+    if (state.supervisor?.requestId === recommendation.requestId && state.supervisor.delivery === "reserved") {
+        state.supervisor = { ...state.supervisor, delivery, detail };
+    }
+    if (delivery === "sent" || delivery === "unconfirmed") {
+        addActivity(state, "supervisor", `Step ${recommendation.step}: ${detail} ${recommendation.text}`, now);
+    }
+    return state;
+}
+
 function touchPlan(state, text, now) {
     state.updatedAt = now;
     state.turn.planChangedThisTurn = true;
@@ -935,11 +947,12 @@ export function setParent(prev, { sessionId }, now = new Date().toISOString()) {
     return state;
 }
 
-/** Copy session-level links (parent and unattached children) onto `next`. */
+/** Preserve session-level data when creating a new mission. */
 export function carryLinks(from, next) {
     if (!next || !from) return next;
     if (from.parent && !next.parent) next.parent = from.parent;
     if (from.children?.length && !next.children?.length) next.children = structuredClone(from.children);
+    if (from.supervisorMode && !next.supervisorMode) next.supervisorMode = from.supervisorMode;
     // The Session Factory run outlives individual missions.
     if (from.run && !next.run) next.run = structuredClone(from.run);
     return next;
@@ -1015,6 +1028,7 @@ export function needsPlan(state) {
 /** Record that the user submitted a prompt (a short excerpt, not a transcript). */
 export function recordPrompt(prev, prompt, now = new Date().toISOString()) {
     const state = clone(prev);
+    delete state.supervisor;
     state.turn = { ...state.turn, state: "running", planChangedThisTurn: false };
     const text = promptText(prompt, MAX_PROMPT_CHARS) || "(empty prompt)";
     state.lastPrompt = { at: now, text };

@@ -251,6 +251,14 @@ export function renderPage(token) {
     <label class="setting" for="decision-timeout">Decision timeout (seconds)
       <input type="number" id="decision-timeout" min="1" max="86400" step="1" />
     </label>
+    <label class="setting" for="supervisor-mode">Session Supervisor (this session)
+      <select id="supervisor-mode" disabled>
+        <option value="off">Off</option>
+        <option value="suggest" selected>Suggest in Session Flow</option>
+        <option value="guide">Guide in chat</option>
+      </select>
+    </label>
+    <div class="muted">Guide can ask the agent for a read-only progress check after an interactive turn. It does not approve requests or advance a configured run.</div>
     <label class="setting" for="default-view">Default view
       <select id="default-view">
         <option value="list">List</option>
@@ -559,7 +567,15 @@ function renderFactory(s) {
   }
   const done = run.stages.filter((stage) => stage.status === 'done').length;
   return head + (run.mission && run.mission !== run.configurationName ? '<p class="mission">' + esc(run.mission) + '</p>' : '') +
-    progressSummary({ progress: { done, total: run.stages.length } }, 'stages') + runPanel(run);
+    progressSummary({ progress: { done, total: run.stages.length } }, 'stages') + supervisorPanel(s) + runPanel(run);
+}
+function supervisorPanel(s) {
+  const recommendation = s.supervisor?.recommendation;
+  if (!recommendation) return '';
+  return '<div class="summary"><strong>Session Supervisor</strong>' +
+    (recommendation.step ? '<p>Step ' + esc(recommendation.step) + ': ' + esc(recommendation.title) + '</p>' : '') +
+    '<p>' + esc(recommendation.text) + '</p>' +
+    (recommendation.detail ? '<div class="muted">' + esc(recommendation.detail) + '</div>' : '') + '</div>';
 }
 function render(s) {
   const auto = !!s.settings?.autoMissionFlow;
@@ -589,7 +605,7 @@ function render(s) {
     : listView(s);
   return pageHead('Current Mission', tag) + factory +
     '<div class="summary"><p class="mission">' + esc(s.mission) + '</p>' + progressSummary(s) + '</div>' +
-    turn + blocker + stalledBanner(s.stalledStep) + nestedStrip(s) +
+    turn + blocker + supervisorPanel(s) + stalledBanner(s.stalledStep) + nestedStrip(s) +
     '<div class="hint">Click a step for details or to Ask Copilot.</div>' + body + activityList(s);
 }
 function sessionMissions(s) {
@@ -683,6 +699,8 @@ const panel = document.getElementById('panel');
 const autoBox = document.getElementById('auto');
 const autoAnswerBox = document.getElementById('auto-answer');
 const decisionTimeoutBox = document.getElementById('decision-timeout');
+const supervisorModeBox = document.getElementById('supervisor-mode');
+let savingSupervisor = false;
 const decisionTimeoutStatus = document.getElementById('decision-timeouts');
 const defaultViewBox = document.getElementById('default-view');
 const defaultScopeBox = document.getElementById('default-scope');
@@ -1443,6 +1461,28 @@ decisionTimeoutBox.addEventListener('change', async () => {
     status.textContent = 'Could not save the timeout. Enter a whole number from 1 to 86400.';
   } finally { saving = false; decisionTimeoutBox.disabled = false; }
 });
+supervisorModeBox.addEventListener('change', async () => {
+  savingSupervisor = true; supervisorModeBox.disabled = true;
+  try {
+    const res = await fetch('./supervisor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Factory-Token': TOKEN },
+      body: JSON.stringify({ mode: supervisorModeBox.value })
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not save the supervisor mode.');
+    lastState.supervisor = body;
+    status.textContent = 'Supervisor mode saved for this session.';
+    paint();
+    last = '';
+  } catch (e) {
+    status.textContent = e.message || 'Could not save the supervisor mode.';
+  } finally {
+    savingSupervisor = false;
+    supervisorModeBox.value = lastState?.supervisor?.mode || 'suggest';
+    supervisorModeBox.disabled = !lastState?.supervisor;
+  }
+});
 defaultViewBox.addEventListener('change', async () => {
   const previousDefault = lastState?.settings?.defaultView || 'list';
   saving = true; defaultViewBox.disabled = true; status.textContent = 'Saving…';
@@ -1485,6 +1525,10 @@ async function tick() {
     if (text !== last) {
       last = text;
       lastState = JSON.parse(text);
+      if (!savingSupervisor) {
+        supervisorModeBox.value = lastState.supervisor?.mode || 'suggest';
+        supervisorModeBox.disabled = !lastState.supervisor;
+      }
       const initializeView = !viewInitialized && !!lastState.settings;
       if (lastState.settings) {
         autoBox.checked = !!lastState.settings.autoMissionFlow;

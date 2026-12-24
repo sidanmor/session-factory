@@ -52,6 +52,24 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   permission requests are never auto-answered. Disabling the setting cancels active countdowns.
   Settings are saved through a per-server-token POST.
 
+### Session Supervisor
+
+The supervisor defaults to **Suggest**. After a completed interactive user request, it
+uses the current mission, completed steps, blockers, and turn history to identify
+the next pending step, call out incomplete validation, or flag a stalled step.
+Recommendations are shown in **Current Mission**. Not every turn needs a recommendation.
+
+In the canvas settings, choose **Guide in chat** to let Session Factory send the current
+agent one clearly labeled, read-only follow-up per eligible user request. It asks the
+agent to compare the checklist with the conversation and recommend one next step
+without executing it. This choice is saved only for the current session. **Off**
+disables recommendations and follow-ups. Changing modes does not replay prior turns.
+
+Guide does not run after interrupted or failed turns, on supervisor-generated turns,
+or while the session is busy or has a pending user decision or permission. A configured
+run retains control of its stage order, retries, and approvals. If the runtime cannot
+confirm that guidance was sent, Session Factory records the uncertainty rather than retrying.
+
 Use **Current Mission / Full Session** to switch between the current checklist and the session
 overview. Full Session shows archived missions in order, followed by the current mission and a
 timeline of user requests. Its header shows the automatic tracking setting, the current mission,
