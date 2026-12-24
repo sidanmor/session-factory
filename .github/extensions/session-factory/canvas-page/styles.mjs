@@ -76,13 +76,15 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .icon[aria-expanded="true"] { border-color: var(--active); }
   .seg button:focus-visible, .icon:focus-visible, button.btn:focus-visible { outline: 2px solid var(--color-focus-outline, var(--active)); outline-offset: 1px; }
   .panel { position: absolute; top: 100%; right: 0; width: 260px; max-width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
-           background: var(--bg); box-shadow: 0 6px 20px rgba(0,0,0,.2); }
+           background: var(--bg); box-shadow: 0 6px 20px rgba(0,0,0,.2); max-height: 80vh; overflow-y: auto; }
   .panel[hidden] { display: none; }
   .panel h2 { font-size: 13px; margin: 0 0 8px; }
   .row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
   .row input { margin-top: 3px; }
   .setting { display: grid; gap: 4px; margin-top: 12px; font-size: 12px; }
   .setting select, .setting input { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
+  #notification-settings input { box-sizing: border-box; }
+  #notification-settings input[type="checkbox"] { width: auto; }
   fieldset.setting { border: 0; padding: 0; min-width: 0; }
   fieldset.setting legend { padding: 0; margin-bottom: 4px; }
   fieldset.setting .catalog-picker { max-height: 22vh; }

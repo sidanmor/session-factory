@@ -13,7 +13,8 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/extension.json` | Canvas declaration (`session-factory`) and its read-only `get_mission_flow` action. |
 | `.github/extensions/session-factory/store.mjs` | Pure state transitions and JSON persistence. |
 | `.github/extensions/session-factory/schema.mjs` | `mission-flow.json` schema version, migration chain and structural validation. |
-| `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, decision timeout, default view and default flow). |
+| `.github/extensions/session-factory/settings.mjs` | Global user settings, including notification preferences. |
+| `.github/extensions/session-factory/notifications.mjs` | Detects new alert conditions and delivers desktop or webhook notifications. |
 | `.github/extensions/session-factory/decisions.mjs` | Validates and submits explicit default choices for eligible agent-initiated forms. |
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events, and detects completion signals (tests passed, push, PR opened/merged). |
 | `.github/extensions/session-factory/github-status.mjs` | Reads and caches live PR and issue status through `gh`. |
@@ -85,6 +86,28 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   choice prompts, forms without complete valid defaults, MCP-originated prompts, and approval or
   permission requests are excluded from this form setting. Disabling it cancels active form countdowns.
   Settings are saved through a per-server-token POST.
+
+### Notifications
+
+In **Session Factory settings → Notifications**, turn on **Desktop notifications**,
+**Webhook notifications**, or both. Both are off by default and apply across sessions.
+Notifications fire when a step first stalls, a blocker is set or changed, a configured run
+enters an approval wait, or a configured stage reports failure (including failures that
+route to a retry). Ongoing conditions do not repeat or replay after restart. A later stall,
+new approval wait, or failed retry can notify again.
+
+Desktop delivery uses Windows PowerShell to show a toast, `osascript` on macOS, and
+`notify-send` on Linux. It needs a graphical desktop on the extension host, enabled OS
+notifications, and the corresponding command available on that host.
+
+For webhook delivery, save an **HTTPS webhook URL** and enable the webhook toggle.
+The endpoint receives a JSON POST with a Teams-compatible Adaptive Card containing only a
+generic event message, not mission titles, blocker reasons, or failure evidence. Treat the
+URL as a secret: it is stored in local user settings, not shown after saving, and can be
+replaced or removed in the dialog. Disabling delivery preserves the saved URL.
+
+Delivery is best-effort: each enabled channel gets one attempt per event. Failures are logged
+without credentials and never stop or delay mission or run updates.
 
 ### Session Supervisor
 

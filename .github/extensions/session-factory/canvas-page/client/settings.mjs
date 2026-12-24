@@ -6,6 +6,56 @@ import { DEFAULT_SETTINGS } from "../../settings.mjs";
 
 export function settingsScript() {
     return `// ---- Settings ----
+const notificationSettings = document.getElementById('notification-settings');
+const notifyDesktopBox = document.getElementById('notify-desktop');
+const notifyWebhookBox = document.getElementById('notify-webhook');
+const webhookUrlBox = document.getElementById('webhook-url');
+const webhookStatus = document.getElementById('webhook-status');
+const removeWebhook = document.getElementById('remove-webhook');
+let savingNotifications = false;
+
+function showNotificationSettings(settings) {
+  notifyDesktopBox.checked = settings.notifyDesktop;
+  notifyWebhookBox.checked = settings.notifyWebhook;
+  removeWebhook.disabled = !settings.webhookConfigured;
+  webhookStatus.textContent = settings.webhookConfigured ? 'URL saved. Enter a new URL to replace it.' : 'No URL saved.';
+}
+function syncNotificationSettings(settings) {
+  if (savingNotifications) return;
+  showNotificationSettings(settings);
+  notificationSettings.disabled = false;
+}
+async function saveNotificationSettings(patch) {
+  savingNotifications = true;
+  notificationSettings.disabled = true;
+  status.textContent = 'Saving…';
+  try {
+    const saved = await postSettings(patch);
+    lastState.settings = saved;
+    showNotificationSettings(saved);
+    if ('webhookUrl' in patch) webhookUrlBox.value = '';
+    status.textContent = 'Saved.';
+    last = '';
+  } catch (e) {
+    showNotificationSettings(lastState.settings);
+    status.textContent = 'Could not save notifications: ' + e.message;
+  } finally {
+    savingNotifications = false;
+    notificationSettings.disabled = false;
+  }
+}
+notifyDesktopBox.addEventListener('change', () => saveNotificationSettings({ notifyDesktop: notifyDesktopBox.checked }));
+notifyWebhookBox.addEventListener('change', () => saveNotificationSettings({ notifyWebhook: notifyWebhookBox.checked }));
+document.getElementById('save-webhook').addEventListener('click', () => {
+  const value = webhookUrlBox.value.trim();
+  if (!value) {
+    status.textContent = 'Enter an HTTPS webhook URL, or choose Remove URL.';
+    return;
+  }
+  return saveNotificationSettings({ webhookUrl: value });
+});
+removeWebhook.addEventListener('click', () => saveNotificationSettings({ webhookUrl: '' }));
+
 function setPanel(open) { panel.hidden = !open; gear.setAttribute('aria-expanded', String(open)); if (open) autoBox.focus(); }
 gear.addEventListener('click', (e) => { e.stopPropagation(); setPanel(panel.hidden); });
 panel.addEventListener('click', (e) => e.stopPropagation());

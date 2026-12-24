@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderPage } from "../canvas-page.mjs";
 import { validateState } from "../schema.mjs";
-import { DEFAULT_SETTINGS } from "../settings.mjs";
+import { DEFAULT_SETTINGS, publicSettings } from "../settings.mjs";
 import { planHistory, recordCompletionSignals, recordToolActivity, setPlan, summarize, summarizeSession, updateStep } from "../store.mjs";
 
 function fakeElement(doc, id, dataset = {}) {
@@ -83,6 +83,14 @@ async function bootCanvas({ state, sessionFlow = null, dashboard = null, runHist
     const fetch = async (path, opts = {}) => {
         requests.push({ path, method: opts.method || "GET", headers: opts.headers || {}, body: opts.body ? JSON.parse(opts.body) : null });
         if (path === "./state") return respond(state);
+        if (path === "./settings" && opts.method === "POST") {
+            const { webhookUrl, ...patch } = JSON.parse(opts.body);
+            state = { ...state, settings: {
+                ...state.settings, ...patch,
+                webhookConfigured: webhookUrl === undefined ? state.settings.webhookConfigured : Boolean(webhookUrl),
+            } };
+            return respond(state.settings);
+        }
         if (path === "./session-flow") return respond(sessionFlow);
         if (path.startsWith("./dashboard")) return respond(dashboard);
         if (path === "./run?history=1") return respond(runHistory);
@@ -160,7 +168,7 @@ test("the split export dialog previews, copies, and saves the selected report", 
 
 const stateOf = (mission, settings = {}) => ({
     ...summarize(mission),
-    settings: { ...DEFAULT_SETTINGS, ...settings },
+    settings: publicSettings({ ...DEFAULT_SETTINGS, ...settings }),
     decisionTimeouts: [],
     recommendedOptionDeadline: null,
 });
@@ -169,6 +177,32 @@ const plan = () => {
     s = updateStep(s, { step: 1, status: "done", evidence: "Approved" });
     return updateStep(s, { step: 2, status: "active" });
 };
+
+test("notification settings save an opt-in and set or remove the URL without showing it", async () => {
+    const { el, requests } = await bootCanvas({ state: stateOf(plan()) });
+    assert.equal(el("notify-desktop").checked, false);
+    assert.equal(el("remove-webhook").disabled, true);
+    el("notify-desktop").checked = true;
+    el("notify-desktop").fire("change");
+    await flush();
+    assert.deepEqual(requests.at(-1).body, { notifyDesktop: true });
+    el("notify-webhook").checked = true;
+    el("notify-webhook").fire("change");
+    await flush();
+    assert.deepEqual(requests.at(-1).body, { notifyWebhook: true });
+    const webhookUrl = "https://example.test/hooks?token=private";
+    el("webhook-url").value = webhookUrl;
+    el("save-webhook").fire("click");
+    await flush();
+    assert.deepEqual(requests.at(-1).body, { webhookUrl });
+    assert.equal(el("webhook-url").value, "");
+    assert.match(el("webhook-status").textContent, /URL saved/);
+    assert.equal(el("remove-webhook").disabled, false);
+    el("remove-webhook").fire("click");
+    await flush();
+    assert.deepEqual(requests.at(-1).body, { webhookUrl: "" });
+    assert.match(el("webhook-status").textContent, /No URL saved/);
+});
 
 test("step drawer compares timings and submits estimate changes without losing sub-steps", async () => {
     const now = new Date();

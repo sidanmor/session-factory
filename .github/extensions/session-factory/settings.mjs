@@ -16,7 +16,26 @@ export const DEFAULT_SETTINGS = Object.freeze({
     recommendedOptionTimeoutSeconds: 60,
     defaultView: "list",
     defaultScope: "mission",
+    notifyDesktop: false,
+    notifyWebhook: false,
+    webhookUrl: "",
 });
+
+export function isValidWebhookUrl(value) {
+    if (typeof value !== "string" || value.length > 2048) return false;
+    if (value === "") return true;
+    if (!/^https:\/\//i.test(value) || /\s|\\/.test(value)) return false;
+    try {
+        const url = new URL(value);
+        return url.protocol === "https:" && !url.username && !url.password && !value.includes("#");
+    } catch {
+        return false;
+    }
+}
+
+export function publicSettings({ webhookUrl, ...settings }) {
+    return { ...settings, webhookConfigured: Boolean(webhookUrl) };
+}
 
 export function isValidDecisionTimeoutSeconds(value) {
     return Number.isInteger(value) && value >= 1 && value <= 86400;
@@ -45,6 +64,9 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     if (raw && isRecommendedOptionTimeout(raw.recommendedOptionTimeoutSeconds)) {
         out.recommendedOptionTimeoutSeconds = raw.recommendedOptionTimeoutSeconds;
     }
+    if (typeof raw?.notifyDesktop === "boolean") out.notifyDesktop = raw.notifyDesktop;
+    if (typeof raw?.notifyWebhook === "boolean") out.notifyWebhook = raw.notifyWebhook;
+    if (isValidWebhookUrl(raw?.webhookUrl)) out.webhookUrl = raw.webhookUrl;
     return out;
 }
 
@@ -61,7 +83,7 @@ export async function saveSettings(patch, file = settingsFilePath()) {
     const next = normalizeSettings(patch, await loadSettings(file));
     await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(next, null, 2), "utf-8");
+    await writeFile(tmp, JSON.stringify(next, null, 2), { encoding: "utf-8", mode: 0o600 });
     await rename(tmp, file);
     return next;
 }

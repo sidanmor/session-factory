@@ -20,6 +20,7 @@ async function tick() {
       recommendedDeadline = lastState.recommendedOptionDeadline;
       const initializeView = !viewInitialized && !!lastState.settings;
       if (lastState.settings) {
+        syncNotificationSettings(lastState.settings);
         autoBox.checked = !!lastState.settings.autoMissionFlow;
         if (!saving) autoAnswerBox.checked = !!lastState.settings.autoAnswerRecommendedChoices;
         if (!saving) decisionTimeoutBox.value = lastState.settings.decisionTimeoutSeconds || 60;

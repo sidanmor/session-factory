@@ -334,6 +334,9 @@ test("settings default to automatic mission flow and recommended decisions, and 
             recommendedOptionTimeoutSeconds: 60,
             defaultView: "list",
             defaultScope: "mission",
+            notifyDesktop: false,
+            notifyWebhook: false,
+            webhookUrl: "",
         };
         assert.deepEqual(DEFAULT_SETTINGS, defaults);
         assert.deepEqual(await loadSettings(file), defaults);

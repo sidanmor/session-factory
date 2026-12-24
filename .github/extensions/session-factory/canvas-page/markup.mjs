@@ -66,6 +66,18 @@ export function bodyMarkup() {
         <option value="dashboard">All Sessions</option>
       </select>
     </label>
+    <fieldset class="setting" id="notification-settings" disabled>
+      <legend>Notifications</legend>
+      <label class="row"><input type="checkbox" id="notify-desktop" /> Desktop notifications</label>
+      <label class="row"><input type="checkbox" id="notify-webhook" /> Webhook notifications</label>
+      <label for="webhook-url">HTTPS webhook URL</label>
+      <input type="password" id="webhook-url" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="webhook-status" />
+      <span class="muted" id="webhook-status"></span>
+      <div>
+        <button class="btn" type="button" id="save-webhook">Save URL</button>
+        <button class="btn" type="button" id="remove-webhook">Remove URL</button>
+      </div>
+    </fieldset>
     <div class="muted" id="settings-status" aria-live="polite"></div>
   </div>
 </div>

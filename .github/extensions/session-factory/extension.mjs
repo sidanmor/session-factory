@@ -86,8 +86,10 @@ import {
 } from "./store.mjs";
 import {
     MAX_RECOMMENDED_OPTION_TIMEOUT_SECONDS, SCOPES, VIEWS,
-    isRecommendedOptionTimeout, isValidDecisionTimeoutSeconds, loadSettings, saveSettings,
+    isRecommendedOptionTimeout, isValidDecisionTimeoutSeconds, isValidWebhookUrl,
+    loadSettings, publicSettings, saveSettings,
 } from "./settings.mjs";
+import { notifyTransitions } from "./notifications.mjs";
 import { recommendedFormValues, submitRecommendedDecision } from "./decisions.mjs";
 import { trackRecommendedOption } from "./recommended-option.mjs";
 import {
@@ -238,7 +240,13 @@ function withState(workspacePath, mutate) {
             );
         }
         const next = await mutate(current);
-        if (next && next !== current) await saveState(file, next);
+        if (next && next !== current) {
+            await saveState(file, next);
+            void notifyTransitions(current, next, {
+                loadSettings,
+                warn: (message) => session?.log(message, { level: "warning" }),
+            });
+        }
         return next ?? current;
     });
     queue = run.catch(() => {});
@@ -770,7 +778,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
             if (url.pathname === "/session-flow" && req.method === "GET") {
                 const summary = await sessionSummary();
                 const steps = [...(summary.currentMission?.steps ?? []), ...summary.pastMissions.flatMap((mission) => mission.steps)];
-                sendJson(200, { ...summary, gitHubStatuses: gitHubStatuses(steps), settings: await loadSettings() });
+                sendJson(200, { ...summary, gitHubStatuses: gitHubStatuses(steps), settings: publicSettings(await loadSettings()) });
                 return;
             }
             if (url.pathname === "/step-estimate" && req.method === "POST") {
@@ -1038,14 +1046,14 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     ...nested,
                     ...(ws && authorized ? { gitHubStatuses: statuses, supervisor: supervisorSnapshot(state, statuses) } : {}),
                     decisionTimeouts: settings.autoAnswerRecommendedChoices ? decisionTimeoutSnapshot() : [],
-                    settings,
+                    settings: publicSettings(settings),
                     recommendedOptionDeadline: authorized ? recommendedOption?.deadline() ?? null : null,
                 });
                 return;
             }
             if (url.pathname === "/settings") {
                 if (req.method !== "POST") {
-                    sendJson(200, await loadSettings());
+                    sendJson(200, publicSettings(await loadSettings()));
                     return;
                 }
                 if (req.headers["x-session-factory-token"] !== token) {
@@ -1054,6 +1062,21 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 }
                 const body = await readJsonBody(req);
                 const patch = {};
+                for (const key of ["notifyDesktop", "notifyWebhook"]) {
+                    if (!(key in body)) continue;
+                    if (typeof body[key] !== "boolean") {
+                        sendJson(400, { error: `${key} must be a boolean` });
+                        return;
+                    }
+                    patch[key] = body[key];
+                }
+                if ("webhookUrl" in body) {
+                    if (!isValidWebhookUrl(body.webhookUrl)) {
+                        sendJson(400, { error: "Enter a valid HTTPS webhook URL without user info or a fragment." });
+                        return;
+                    }
+                    patch.webhookUrl = body.webhookUrl;
+                }
                 if ("autoMissionFlow" in body) {
                     if (typeof body.autoMissionFlow !== "boolean") {
                         sendJson(400, { error: "autoMissionFlow must be a boolean" });
@@ -1107,7 +1130,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                         live.log(`session-factory: could not create the mission draft: ${err.message}`, { level: "warning" }),
                     );
                 }
-                sendJson(200, next);
+                sendJson(200, publicSettings(next));
                 return;
             }
             res.setHeader("Content-Type", "text/html; charset=utf-8");
