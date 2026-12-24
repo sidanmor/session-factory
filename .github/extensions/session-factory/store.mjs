@@ -535,7 +535,7 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     const archive = newMission && prev?.steps.length > 0;
     const state = prev && !archive ? clone(prev) : emptyState(now);
     if (archive) {
-        const archived = missionSnapshot(prev);
+        const archived = exportableMissionSnapshot(prev);
         archived.steps = archived.steps.map(({ signals, ...step }) => step);
         state.pastMissions = [...(prev.pastMissions ?? []), archived];
         state.turn.state = prev.turn.state;
@@ -1417,7 +1417,7 @@ export function updateStep(prev, { step, subStep, status, evidence, note }, now 
         }
     }
 
-    const changeText = `${isSubStep ? `Sub-step ${i + 1}.${subStep}` : `Step ${i + 1}`} → ${status}: ${target.title}`;
+    const changeText = `${isSubStep ? `Sub-step ${i + 1}.${subStep}` : `Step ${i + 1}`} → ${status}: ${target.title}${status === "blocked" ? ` — ${cleanNote}` : ""}`;
     touchPlan(state, changeText, now);
     recordRevision(state, prev, { source: meta.source, action: "update-step", summary: changeText }, now);
     return state;
@@ -1757,9 +1757,15 @@ function historicalAverageMs(state) {
     return count ? total / count : null;
 }
 
-export function summarizeSession(state, prompts) {
+export function summarizeSession(state, prompts, { includeExportDetails = false } = {}) {
     const pastMissions = state?.pastMissions ?? [];
-    const currentMission = state?.mission ? { ...missionSnapshot(state), historicalAverageMs: historicalAverageMs(state) } : null;
+    const currentMission = state?.mission ? {
+        ...(includeExportDetails ? exportableMissionSnapshot(state) : missionSnapshot(state)),
+        historicalAverageMs: historicalAverageMs(state),
+    } : null;
+    const runs = includeExportDetails
+        ? [...(state?.run ? [state.run] : []), ...configuredRunHistory(state).filter((run) => run.id !== state.run?.id)]
+        : [];
     const sessionProgress = currentMission ? { ...currentMission.progress } : { done: 0, total: 0 };
     for (const { progress: archived } of pastMissions) {
         sessionProgress.done += archived.done;
@@ -1769,11 +1775,30 @@ export function summarizeSession(state, prompts) {
         pastMissions,
         ...(isReadOnlyState(state) ? { readOnly: true } : {}),
         currentMission,
+        ...(runs.length ? { configuredRuns: runs.map(exportableRun) } : {}),
         progress: sessionProgress,
         activeStep: activeStep(state),
         stalledStep: stalledStep(state),
         requests: prompts.map(({ at, text }) => ({ at, text: promptText(text, MAX_PROMPT_CHARS) }))
             .filter(({ text }) => text),
+    };
+}
+
+function exportableMissionSnapshot(state) {
+    const snapshot = missionSnapshot(state);
+    const blockerActivity = state.activity?.filter(({ kind, text }) =>
+        kind === "plan" && /^(Blocked(?: at step \d+)?:|Blocker cleared$|(?:Step \d+|Sub-step \d+\.\d+) → blocked:)/.test(text));
+    if (blockerActivity?.length) snapshot.blockerActivity = blockerActivity;
+    if (state.planHistory?.length) {
+        snapshot.planRevisions = state.planHistory.map(({ revision, at, summary }) => ({ revision, at, summary }));
+    }
+    return snapshot;
+}
+
+function exportableRun({ id, mission, createdAt, completedAt, status, stages, retryHistory, resolution }) {
+    return {
+        id, mission, createdAt, completedAt, status, retryHistory, resolution,
+        stages: stages.map(({ id, title, attemptHistory }) => ({ id, title, attemptHistory })),
     };
 }
 

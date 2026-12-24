@@ -19,7 +19,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/github-status.mjs` | Reads and caches live PR and issue status through `gh`. |
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
 | `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
-| `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
+| `.github/extensions/session-factory/export.mjs` | Mission and session exports: Markdown, Mermaid, PR descriptions, status updates, and postmortems. |
 | `.github/extensions/session-factory/dashboard.mjs` | Read-only scan of all sessions with a mission flow. |
 | `.github/extensions/session-factory/nesting.mjs` | Parent/child session links and live child summaries for nested sessions. |
 | `.github/extensions/session-factory/canvas-page.mjs` | Canvas page entry: `renderPage(token)` assembles the HTML from the `canvas-page/` modules below. |
@@ -290,8 +290,18 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   the saved configuration has since changed or been deleted. It does not reuse live flow edits,
   outcomes, or approvals, and is unavailable while a run is active. Older edited runs without an
   original snapshot can be inspected but not replayed; previously replaced runs cannot be recovered.
-- **Export.** *Export* produces Markdown or a Mermaid flowchart for the current mission or the
-  full session; copy it or save it to `files/session-factory/exports/` in the session workspace.
+- **Export.** Choose **Current Mission** or **Full Session**, then preview, copy, or save to
+  `files/session-factory/exports/` in the session workspace. Formats include the **Markdown**
+  checklist, **Mermaid** flowchart, and three reports:
+  - **PR description** (`.md`): summary, steps with evidence, recorded files and commits,
+    and test or validation notes. A recorded check command alone does not establish a result.
+  - **Status update** (`.txt`): a short, plain-text digest for Teams or Slack. Full Session
+    includes overall progress and focuses the digest on the latest mission.
+  - **Postmortem** (`.md`): a chronological timeline of recorded events, blockers, configured
+    retry routes, and rollback evidence. Older archives may not have run or blocker history.
+
+  Reports use recorded session evidence, not a live Git diff or CI query. Review the preview
+  before sharing it.
 - **Timeline.** A third view showing each step (or, in Full Session, each mission) as a bar from
   start to finish.
 - **All Sessions.** A third scope that scans `~/.copilot/session-state/*` for mission-flow files
