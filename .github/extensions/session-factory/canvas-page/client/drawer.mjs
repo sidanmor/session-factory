@@ -25,6 +25,7 @@ function paintDrawerInfo() {
   const { step: st, mission } = found;
   drawerTitle.textContent = 'Step ' + st.number;
   const a = st.artifacts || {};
+  const statuses = (selected.mission === null ? lastState : sessionFlow)?.gitHubStatuses || {};
   const kv = [
     ['Status', '<span class="badge ' + esc(st.status) + '">' + esc(st.status) + '</span>' + ((st.idleTurns || 0) >= 3 && st.status === 'active' ? ' <span class="badge stalled">stalled ' + st.idleTurns + ' turns</span>' : '')],
     ['Mission', esc(mission)],
@@ -53,7 +54,8 @@ function paintDrawerInfo() {
     (kids ? '<h2>Nested sessions (' + st.children.length + ')</h2>' + kids : '') +
     artifactList('Files changed', a.files, (v) => '<code>' + esc(v) + '</code>') +
     artifactList('Commits', a.commits, commitLinks) +
-    artifactList('Links', a.links, (v) => '<a href="' + esc(v) + '" target="_blank" rel="noopener">' + esc(v.replace('https://github.com/', '')) + '</a>') +
+    artifactList('Links', a.links, (v) => '<span class="github-status"><a href="' + esc(v) +
+      '" target="_blank" rel="noopener">' + esc(v.replace('https://github.com/', '')) + '</a>' + gitHubBadges(statuses[v]) + '</span>') +
     artifactList('Commands', a.commands, (v) => '<code>' + esc(v) + '</code>') +
     (!a.files?.length && !a.commits?.length && !a.links?.length && !a.commands?.length ? '<p class="muted">No files, commits or commands recorded for this step yet.</p>' : '');
 }

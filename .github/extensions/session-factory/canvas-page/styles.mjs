@@ -35,6 +35,7 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .badge.pending, .badge.draft, .badge.skipped { color: var(--muted); } .badge.stalled { color: var(--warn); }
   .badge.paused, .badge.awaiting_approval { color: var(--warn); } .badge.running { color: var(--active); }
   .badge.completed { color: var(--ok); } .badge.stopped { color: var(--muted); }
+  .github-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   .detail { font-size: 12px; color: var(--muted); }
   .meta { font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
   .blocker, .notice, .stalled, .approval-box { border-radius: 8px; padding: 8px 12px; margin: 8px 0; border: 1px solid; }
@@ -139,6 +140,7 @@ export const STYLES = `  :root { color-scheme: light dark; --muted: var(--text-c
   .tl { margin: 14px 0; display: grid; gap: 6px; }
   .tl-row { display: grid; grid-template-columns: minmax(120px, 34%) 1fr; gap: 10px; align-items: center; padding: 4px 6px; border-radius: 6px; }
   .tl-label { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-github { white-space: normal; margin-top: 2px; }
   .tl-track { position: relative; height: 14px; background: rgba(127,127,127,.12); border-radius: 7px; }
   .tl-bar { position: absolute; top: 0; height: 100%; border-radius: 7px; min-width: 4px; background: var(--muted); }
   .tl-bar.done { background: var(--ok); } .tl-bar.active { background: var(--active); } .tl-bar.blocked { background: var(--blocked); } .tl-bar.skipped { background: transparent; border: 1px dashed var(--muted); box-sizing: border-box; }

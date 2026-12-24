@@ -7,12 +7,20 @@ export function supervisorMode(state) {
     return state?.supervisorMode ?? "suggest";
 }
 
-export function supervisorSnapshot(state) {
+export function supervisorSnapshot(state, gitHubStatuses = {}) {
     const mode = supervisorMode(state);
+    if (mode === "off") return { mode };
+    const step = activeStep(state);
+    const failing = (step?.artifacts?.links ?? []).map(({ value }) => value).filter((url) => {
+        const status = gitHubStatuses[url];
+        return status?.kind === "pr" && status.state === "open" && status.checks === "failing";
+    });
+    const checkAlert = failing.length ? { step: step.number, title: step.title, links: failing } : null;
     const saved = state?.supervisor;
-    if (!saved || !sameAction(saved, recommendSupervisorAction(state))) return { mode };
+    const snapshot = checkAlert ? { mode, checkAlert } : { mode };
+    if (!saved || !sameAction(saved, recommendSupervisorAction(state))) return snapshot;
     const { requestId, ...recommendation } = saved;
-    return { mode, recommendation };
+    return { ...snapshot, recommendation };
 }
 
 function sameAction(first, second) {

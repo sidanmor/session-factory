@@ -5,8 +5,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderPage } from "../canvas-page.mjs";
+import { validateState } from "../schema.mjs";
 import { DEFAULT_SETTINGS } from "../settings.mjs";
-import { setPlan, summarize, updateStep } from "../store.mjs";
+import { recordCompletionSignals, recordToolActivity, setPlan, summarize, updateStep } from "../store.mjs";
 
 function fakeElement(doc, id, dataset = {}) {
     const listeners = {};
@@ -138,6 +139,35 @@ test("the default view setting selects the graph, and the toolbar switches to th
     assert.deepEqual(pressed(), ["timeline"]);
     assert.match(page.el("root").innerHTML, /<div class="tl" aria-label="Timeline">/);
     assert.doesNotMatch(page.el("root").innerHTML, /class="flow"/);
+});
+
+test("live GitHub badges coexist with persisted completion signals and render in the drawer", async () => {
+    const pr = "https://github.com/example/project/pull/1";
+    const issue = "https://github.com/example/project/issues/2";
+    const recorded = recordCompletionSignals(recordToolActivity(plan(), { links: [pr, issue] }),
+        [{ kind: "pr-created", ok: true, detail: pr }]);
+    const { state: stored } = validateState(JSON.parse(JSON.stringify(recorded)));
+    const state = {
+        ...stateOf(stored),
+        gitHubStatuses: {
+            [pr]: { kind: "pr", state: "open", checks: "failing", review: "REVIEW_REQUIRED" },
+            [issue]: { kind: "issue", state: "unavailable" },
+        },
+        supervisor: { mode: "suggest", checkAlert: { step: 2, title: "Build <img src=x>", links: [pr] } },
+    };
+    const page = await bootCanvas({ state });
+    const root = page.el("root");
+    assert.match(root.innerHTML, /Session Supervisor[\s\S]*Checks failing[\s\S]*Step 2: Build &lt;img src=x&gt;/);
+    assert.match(root.innerHTML, /example\/project PR #1[\s\S]*Checks failing[\s\S]*Review required/);
+    assert.match(root.innerHTML, /example\/project issue #2[\s\S]*Status unavailable/);
+    assert.match(root.innerHTML, /Looks done/);
+
+    root.fire("click", { target: fakeTarget(root, "[data-step]", { step: "2" }) });
+    const drawer = page.el("drawer-info").innerHTML;
+    assert.match(drawer, /href="https:\/\/github\.com\/example\/project\/pull\/1"[^]*Checks failing[^]*Review required/);
+    assert.match(drawer, /href="https:\/\/github\.com\/example\/project\/issues\/2"[^]*Status unavailable/);
+    page.viewButtons.find((b) => b.dataset.view === "timeline").fire("click");
+    assert.match(root.innerHTML, /class="tl-github"[^]*example\/project PR #1/);
 });
 
 test("clicking a step opens the details drawer, Ask Copilot posts to ./ask, and Escape closes it", async () => {

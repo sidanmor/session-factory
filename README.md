@@ -16,6 +16,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/settings.mjs` | Global user settings (automatic mission flow, decision timeout, default view and default flow). |
 | `.github/extensions/session-factory/decisions.mjs` | Validates and submits explicit default choices for eligible agent-initiated forms. |
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events, and detects completion signals (tests passed, push, PR opened/merged). |
+| `.github/extensions/session-factory/github-status.mjs` | Reads and caches live PR and issue status through `gh`. |
 | `.github/extensions/session-factory/templates.mjs` | Built-in and user mission templates. |
 | `.github/extensions/session-factory/configurations.mjs` | Stage configurations: per repository (`.github/session-factory.json`), personal, and the built-in default. |
 | `.github/extensions/session-factory/export.mjs` | Markdown and Mermaid export of the mission or full session. |
@@ -78,6 +79,8 @@ The supervisor defaults to **Suggest**. After a completed interactive user reque
 uses the current mission, completed steps, blockers, and turn history to identify
 the next pending step, call out incomplete validation, or flag a stalled step.
 Recommendations are shown in **Current Mission**. Not every turn needs a recommendation.
+When an open PR linked to the active step has failing checks, the supervisor panel flags it
+without sending a chat follow-up. The alert clears when the failure or active step changes.
 
 In the canvas settings, choose **Guide in chat** to let Session Factory send the current
 agent one clearly labeled, read-only follow-up per eligible user request. It asks the
@@ -110,6 +113,12 @@ Open it with `open_canvas` (`canvasId: "session-factory"`) or ask Copilot to sho
   and the files changed, commits, GitHub links and shell commands recorded while it was active.
   Files come from built-in edit tools (`fileEdits`), commits and links are parsed from tool
   output, and the extension ignores its own `mission_flow_*` tools.
+- **Live GitHub status.** GitHub.com PR and issue links show state badges on steps and next to
+  the links in the drawer. PR badges also show check status and review decision when available.
+  Session Flow reads status using the local `gh` CLI and your existing GitHub authentication.
+  The canvas refreshes in the background and caches each result for 60 seconds. If `gh` is
+  missing, unauthenticated, or can't read a link, the link remains usable and shows
+  **Status unavailable**.
 - **Ask Copilot.** *Continue this step*, *Verify this step*, *Explain status* and *Start in nested
   session* send a `[Session Flow] …` message to the chat as you (`session.send` on the joined
   session). *Start in nested session* asks Copilot to mark the step active, open a coordinated

@@ -89,6 +89,7 @@ import {
 } from "./supervisor.mjs";
 import { renderPage } from "./canvas-page.mjs";
 import { detectCompletionSignals, extractActivity, hasActivity } from "./activity.mjs";
+import { createGitHubStatusCache } from "./github-status.mjs";
 import { deleteUserTemplate, findTemplate, listTemplates, saveUserTemplate } from "./templates.mjs";
 import {
     deleteConfiguration,
@@ -697,6 +698,7 @@ function readJsonBody(req, limit = 4096) {
 async function startServer(getSession, getWorkingDirectory = () => null) {
     // Writes need this per-server token, which only the served page knows.
     const token = randomBytes(16).toString("hex");
+    const gitHubStatuses = createGitHubStatusCache();
     const getRepoRoot = () => findRepoRoot(getWorkingDirectory());
     const server = createServer(async (req, res) => {
         const sendJson = (status, value) => {
@@ -725,7 +727,9 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 return false;
             };
             if (url.pathname === "/session-flow" && req.method === "GET") {
-                sendJson(200, { ...(await sessionSummary()), settings: await loadSettings() });
+                const summary = await sessionSummary();
+                const steps = [...(summary.currentMission?.steps ?? []), ...summary.pastMissions.flatMap((mission) => mission.steps)];
+                sendJson(200, { ...summary, gitHubStatuses: gitHubStatuses(steps), settings: await loadSettings() });
                 return;
             }
             if (url.pathname === "/supervisor" && req.method === "POST") {
@@ -906,10 +910,15 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 // Child summaries come from other sessions, so like /dashboard they need the token.
                 const nested = ws && state?.mission && authorized ? await nestedSummary(ws, state, live?.sessionId) : {};
                 const settings = await loadSettings();
+                const steps = state?.steps ?? [];
+                const statuses = ws && authorized ? gitHubStatuses([
+                    ...steps.filter((step) => step.status === "active"),
+                    ...steps.filter((step) => step.status !== "active"),
+                ]) : {};
                 sendJson(200, {
                     ...summarize(state),
                     ...nested,
-                    ...(ws && authorized ? { supervisor: supervisorSnapshot(state) } : {}),
+                    ...(ws && authorized ? { gitHubStatuses: statuses, supervisor: supervisorSnapshot(state, statuses) } : {}),
                     decisionTimeouts: settings.autoAnswerRecommendedChoices ? decisionTimeoutSnapshot() : [],
                     settings,
                     recommendedOptionDeadline: authorized ? recommendedOption?.deadline() ?? null : null,
