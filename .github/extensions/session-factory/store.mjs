@@ -27,6 +27,7 @@ import {
 } from "./schema.mjs";
 import { SIGNAL_LABELS } from "./activity.mjs";
 import { parallelBranchPrompt, parallelGroupId, PARALLEL_REPORT_PREFIX, validateParallelGroups } from "./parallel-stages.mjs";
+import { describeVerification, DEFAULT_VERIFY_TIMEOUT_SECONDS, MAX_VERIFY_OUTPUT_CHARS, normalizeVerifyCommand, normalizeVerifyTimeout, VERIFY_SKIPPED } from "./verify.mjs";
 
 export { MAX_ACTIVITY, SCHEMA_VERSION, STATE_VERSION, STEP_STATUSES, TURN_OUTCOMES };
 export const STALL_TURNS = 3;
@@ -512,6 +513,8 @@ export function planStep(input) {
         title: oneLine(input.title, 200),
         ...(subSteps === undefined ? {} : { subSteps: subSteps.map((s) => oneLine(s, 200)) }),
         ...(estimateMinutes === undefined ? {} : { estimateMinutes }),
+        ...(Object.hasOwn(input, "verify") ? { verify: verifyCommand(input.verify) } : {}),
+        ...(Object.hasOwn(input, "verifyTimeoutSeconds") ? { verifyTimeoutSeconds: verifyTimeout(input.verifyTimeoutSeconds) } : {}),
     };
 }
 
@@ -524,10 +527,77 @@ function applyEstimate(step, estimateMinutes) {
     }
 }
 
+function verifyCommand(value) {
+    try {
+        return normalizeVerifyCommand(value);
+    } catch (err) {
+        throw new MissionFlowError(err.message);
+    }
+}
+
+function verifyTimeout(value) {
+    try {
+        return normalizeVerifyTimeout(value);
+    } catch (err) {
+        throw new MissionFlowError(err.message);
+    }
+}
+
+// Set or clear a step/stage verify command; a changed command invalidates the last result.
+function applyVerify(target, command) {
+    if ((target.verify ?? "") === command) return;
+    if (command) target.verify = command;
+    else delete target.verify;
+    delete target.verification;
+}
+
+function applyVerifyTimeout(target, seconds) {
+    if (seconds) target.verifyTimeoutSeconds = seconds;
+    else delete target.verifyTimeoutSeconds;
+}
+
+function verifySpec(holder, source = null) {
+    if (!holder?.verify) return null;
+    return {
+        command: holder.verify,
+        timeoutSeconds: holder.verifyTimeoutSeconds ?? DEFAULT_VERIFY_TIMEOUT_SECONDS,
+        source: source ?? null,
+    };
+}
+
+function compactVerification(v) {
+    return {
+        command: String(v.command),
+        exitCode: Number.isInteger(v.exitCode) ? v.exitCode : null,
+        ok: v.ok === true,
+        timedOut: v.timedOut === true,
+        durationMs: Number(v.durationMs) || 0,
+        output: String(v.output ?? "").slice(-MAX_VERIFY_OUTPUT_CHARS),
+        ...(Object.values(VERIFY_SKIPPED).includes(v.skipped) ? { skipped: v.skipped } : {}),
+        ...(typeof v.source === "string" && v.source ? { source: v.source } : {}),
+        at: v.at,
+    };
+}
+
+// A passing run, or a recorded "not run" (awaiting approval / no working
+// directory), lets completion proceed; anything else rejects it.
+function checkVerification(command, verification, label) {
+    if (!verification || verification.command !== command) {
+        throw new MissionFlowError(`${label} has a verify command (\`${command}\`); Session Factory must run it before ${label.toLowerCase()} can be completed.`);
+    }
+    if (verification.ok !== true && !Object.values(VERIFY_SKIPPED).includes(verification.skipped)) {
+        throw new MissionFlowError(`${label} verification failed: ${describeVerification(verification)}.`);
+    }
+    return compactVerification(verification);
+}
+
 /**
  * Create or replace the plan. When revising an existing plan, steps whose
  * title matches an existing step (case-insensitive) keep their status,
  * evidence, note and estimate unless the estimate is explicitly changed.
+ * A step may be a title string or `{ title, subSteps, estimateMinutes, verify,
+ * verifyTimeoutSeconds }`; a string keeps the step's existing verify settings,
+ * an object with `verify` (or `verifyTimeoutSeconds`) sets or clears them.
  */
 export function setPlan(prev, { mission, steps, newMission = false }, now = new Date().toISOString(), meta = {}) {
     const planned = (steps ?? []).map(planStep).filter((s) => s.title);
@@ -550,10 +620,12 @@ export function setPlan(prev, { mission, steps, newMission = false }, now = new 
     const isRevision = state.steps.length > 0;
     const blockedTitle = state.blocker?.step ? state.steps[state.blocker.step - 1]?.title.toLowerCase() : null;
     state.mission = oneLine(mission, 500);
-    state.steps = planned.map(({ title, subSteps, estimateMinutes }) => {
+    state.steps = planned.map(({ title, subSteps, estimateMinutes, verify, verifyTimeoutSeconds }) => {
         const old = previous.get(title.toLowerCase());
         const next = old ? { ...old, title } : { title, status: "pending", updatedAt: now };
         applyEstimate(next, estimateMinutes);
+        if (verify !== undefined) applyVerify(next, verify);
+        if (verifyTimeoutSeconds !== undefined) applyVerifyTimeout(next, verifyTimeoutSeconds);
         if (subSteps?.length) {
             const previousSubSteps = [...(old?.subSteps ?? [])];
             next.subSteps = subSteps.map((subTitle) => {
@@ -604,7 +676,9 @@ export function updateStepEstimate(prev, { step, title, missionStartedAt, estima
 
 const MAX_RUN_STAGES = 30;
 
-function normalizeRunStages(stages) {
+// `keepSource` is true only when a run starts from a saved configuration: a
+// `verifySource` (the repository file a command came from) is never taken from edits.
+function normalizeRunStages(stages, { keepSource = false } = {}) {
     if (!Array.isArray(stages) || stages.length === 0 || stages.length > MAX_RUN_STAGES) {
         throw new MissionFlowError(`A configured flow must have between 1 and ${MAX_RUN_STAGES} stages.`);
     }
@@ -629,6 +703,10 @@ function normalizeRunStages(stages) {
             throw new MissionFlowError("Stage instructions or completion criterion exceed the allowed length.");
         }
         ids.add(id);
+        const verify = verifyCommand(raw?.verify);
+        const verifyTimeoutSeconds = verify ? verifyTimeout(raw?.verifyTimeoutSeconds) : null;
+        const verifySource = verify && keepSource && typeof raw?.verifySource === "string" && raw.verifySource
+            ? raw.verifySource : null;
         const custom = {};
         if (!catalog) {
             if (raw?.summary) custom.summary = oneLine(raw.summary, 200);
@@ -661,6 +739,9 @@ function normalizeRunStages(stages) {
                 manualApproval: !!catalog.manualApproval,
                 userInput: catalog.userInput ?? null,
             } : custom),
+            ...(verify ? { verify } : {}),
+            ...(verifyTimeoutSeconds ? { verifyTimeoutSeconds } : {}),
+            ...(verifySource ? { verifySource } : {}),
         };
     });
     try {
@@ -700,10 +781,14 @@ function stepForRunStage(state, stage) {
 
 function stageDefinition(stage) {
     const { id, title, instructions, completionCriterion, catalogId,
-        summary, requires, retryTargetId, manualApproval, when, parallelGroup } = stage;
+        summary, requires, retryTargetId, manualApproval, when, parallelGroup,
+        verify, verifyTimeoutSeconds, verifySource } = stage;
     return { id, title, instructions, completionCriterion, catalogId, summary,
         requires, retryTargetId, manualApproval, userInput: stageUserInput(stage),
-        ...(when !== undefined ? { when } : {}), ...(parallelGroup ? { parallelGroup } : {}) };
+        ...(when !== undefined ? { when } : {}), ...(parallelGroup ? { parallelGroup } : {}),
+        ...(verify ? { verify } : {}),
+        ...(verify && verifyTimeoutSeconds ? { verifyTimeoutSeconds } : {}),
+        ...(verify && verifySource ? { verifySource } : {}) };
 }
 
 function terminalRun(run) {
@@ -757,7 +842,7 @@ function activateBatch(state, next, now, { preserveFailures = false } = {}) {
 
 /** Start a pinned copy of a saved configuration. The run is independent of the agent's mission checklist. */
 export function startConfiguredRun(prev, configuration, options, now = new Date().toISOString()) {
-    return startPinnedRun(prev, configuration, normalizeRunStages(configuration?.stages), options, now);
+    return startPinnedRun(prev, configuration, normalizeRunStages(configuration?.stages, { keepSource: true }), options, now);
 }
 
 function canReplayConfiguredRun(run) {
@@ -883,7 +968,11 @@ export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOSt
                 title: stage.title,
                 instructions: stage.instructions,
                 completionCriterion: stage.completionCriterion,
+                ...(stage.verify ? { verify: stage.verify } : {}),
+                ...(stage.verify && stage.verifyTimeoutSeconds ? { verifyTimeoutSeconds: stage.verifyTimeoutSeconds } : {}),
+                ...(stage.verify && stage.verifySource ? { verifySource: stage.verifySource } : {}),
             };
+            delete stage.verification;
             stage.dispatchRevision = state.run.revision;
             stage.dispatchState = "sending";
             stage.dispatchedAt = now;
@@ -892,6 +981,8 @@ export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOSt
         const reason = oneLine(result, 500);
         stage.status = "skipped";
         stage.skipReason = reason;
+        // Condition-skipped stages never run their verify command.
+        delete stage.verification;
         stage.dispatchState = "completed";
         stage.completedAt = now;
         stage.attemptId = null;
@@ -942,6 +1033,14 @@ export function configuredStagePrompt(run, stage, { prefix = "[Session Factory r
         `Instructions:\n${snapshot.instructions}`,
         `Completion criterion: ${snapshot.completionCriterion}`,
     ];
+    if (snapshot.verify) {
+        lines.push(parentSessionId
+            ? `Verify command: \`${snapshot.verify}\` (timeout ${snapshot.verifyTimeoutSeconds ?? DEFAULT_VERIFY_TIMEOUT_SECONDS}s). When you report "completed", Session Factory runs it in this branch session's working directory and records a non-zero exit as a branch failure. Run it yourself first.`
+            : `Verify command: \`${snapshot.verify}\` (timeout ${snapshot.verifyTimeoutSeconds ?? DEFAULT_VERIFY_TIMEOUT_SECONDS}s). When you report completion, Session Factory runs it in the session's working directory and rejects completion on a non-zero exit. Run it yourself first.`);
+        if (snapshot.verifySource) {
+            lines.push(`This command comes from a repository file (${snapshot.verifySource}); Session Factory runs it only after the user approves it in Session Flow, and otherwise records it as not run.`);
+        }
+    }
     if (retry?.targetStageId === stage.id || (stage.parallelGroup && retry?.targetStageId
         && run.stages.find((item) => item.id === retry.targetStageId)?.parallelGroup === stage.parallelGroup)) {
         const source = run.stages.find((item) => item.id === retry.fromStageId);
@@ -1015,12 +1114,24 @@ export function bindParallelBranch(prev, attemptId, childSessionId, now = new Da
     return state;
 }
 
-export function reportParallelBranch(prev, { stageId, attemptId, evidence, outcome }, childSessionId, now = new Date().toISOString()) {
+export function reportParallelBranch(prev, { stageId, attemptId, evidence, outcome, verification }, childSessionId, now = new Date().toISOString()) {
     if (prev?.run?.status !== "running" || !childSessionId) return prev;
     const stage = parallelBranches(prev.run).find((item) => item.id === stageId && item.attemptId === attemptId);
     const proof = oneLine(evidence, 500);
     if (!stage || stage.childSessionId !== childSessionId || stage.dispatchState !== "sent" || !proof) return prev;
-    if (outcome === "completed") return completeConfiguredStage(prev, { stageId, attemptId, evidence: proof }, now, childSessionId);
+    if (outcome === "completed") {
+        const command = (stage.dispatchSnapshot ?? stage).verify;
+        // A branch cannot be told its report was rejected, so a failing verify fails the branch.
+        if (command && verification?.command === command && verification.ok !== true && !verification.skipped) {
+            const failed = failConfiguredStage(prev, {
+                stageId, attemptId, evidence: oneLine(`Verify failed: ${describeVerification(verification)}. Branch evidence: ${proof}`, 500),
+            }, now, childSessionId);
+            const target = failed.run?.stages.find((item) => item.id === stageId);
+            if (target) target.verification = compactVerification(verification);
+            return failed;
+        }
+        return completeConfiguredStage(prev, { stageId, attemptId, evidence: proof, verification }, now, childSessionId);
+    }
     if (outcome === "failed") return failConfiguredStage(prev, { stageId, attemptId, evidence: proof }, now, childSessionId);
     return prev;
 }
@@ -1123,7 +1234,7 @@ export function settleConfiguredRunTurn(prev, outcome, now = new Date().toISOStr
     return prev;
 }
 
-function finishDispatchedAttempt(stage, outcome, evidence, now) {
+function finishDispatchedAttempt(stage, outcome, evidence, now, extra = {}) {
     if (!stage || !["sending", "sent"].includes(stage.dispatchState)) return;
     stage.attemptHistory ??= [];
     if (stage.attemptHistory.some((attempt) => attempt.attemptId === stage.attemptId)) return;
@@ -1136,6 +1247,7 @@ function finishDispatchedAttempt(stage, outcome, evidence, now) {
         outcome,
         evidence,
         ...(stage.parallelGroup ? { parallelGroup: stage.parallelGroup, childSessionId: stage.childSessionId } : {}),
+        ...extra,
     });
 }
 
@@ -1157,7 +1269,36 @@ function reportStage(run, stageId, attemptId, childSessionId) {
         && (stage.parallelGroup ? !!childSessionId && stage.childSessionId === childSessionId : !childSessionId));
 }
 
-export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, now = new Date().toISOString(), childSessionId) {
+
+function activeStageAttempt(state, { stageId, attemptId }, childSessionId) {
+    if (state?.run?.status !== "running" || state.run.restartRequested) return null;
+    return reportStage(state.run, stageId, attemptId, childSessionId) ?? null;
+}
+
+/**
+ * Verify command, timeout and repository source pinned to the matching active
+ * stage attempt, or null. Each parallel branch matches its own child session.
+ */
+export function configuredStageVerifySpec(state, ids, childSessionId) {
+    const stage = activeStageAttempt(state, ids, childSessionId);
+    if (!stage) return null;
+    const snapshot = stage.dispatchSnapshot ?? stage;
+    return verifySpec(snapshot, snapshot.verifySource);
+}
+
+/** Keep a failed verify result on the active stage attempt; the stage stays active. */
+export function recordConfiguredStageVerification(prev, ids, verification, now = new Date().toISOString(), childSessionId) {
+    const stage = activeStageAttempt(prev, ids, childSessionId);
+    if (!stage || (stage.dispatchSnapshot ?? stage).verify !== verification?.command) return prev;
+    const state = clone(prev);
+    const target = state.run.stages.find((item) => item.id === stage.id);
+    target.verification = compactVerification(verification);
+    state.run.updatedAt = now;
+    touchRun(state, `Stage verification failed: ${stage.title}: ${describeVerification(verification)}`, now);
+    return state;
+}
+
+export function completeConfiguredStage(prev, { stageId, attemptId, evidence, verification }, now = new Date().toISOString(), childSessionId) {
     if (!prev?.run || prev.run.status !== "running") throw new MissionFlowError("There is no running configured flow.");
     if (prev.run.restartRequested) throw new MissionFlowError("This attempt is being restarted and cannot be completed.");
     const state = clone(prev);
@@ -1167,9 +1308,12 @@ export function completeConfiguredStage(prev, { stageId, attemptId, evidence }, 
         throw new MissionFlowError("This completion report does not match the active stage attempt.");
     }
     if (!proof) throw new MissionFlowError("Stage completion requires concrete evidence.");
-    finishDispatchedAttempt(stage, "completed", proof, now);
+    const command = (stage.dispatchSnapshot ?? stage).verify;
+    const verified = command ? checkVerification(command, verification, "This stage") : null;
+    finishDispatchedAttempt(stage, "completed", proof, now, verified ? { verification: verified } : {});
     stage.status = "done";
     stage.evidence = proof;
+    if (verified) stage.verification = verified;
     stage.completedAt = now;
     stage.dispatchState = "completed";
     const flowStep = stepForRunStage(state, stage);
@@ -1402,7 +1546,9 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
         const candidate = proposed[index];
         return !candidate || candidate.id !== stage.id || candidate.title !== stage.title
             || candidate.instructions !== stage.instructions || candidate.completionCriterion !== stage.completionCriterion
-            || (candidate.when !== undefined && JSON.stringify(candidate.when) !== JSON.stringify(stage.when ?? null));
+            || (candidate.when !== undefined && JSON.stringify(candidate.when) !== JSON.stringify(stage.when ?? null))
+            || (candidate.verify ?? "") !== (stage.verify ?? "")
+            || (candidate.verifyTimeoutSeconds ?? null) !== (stage.verifyTimeoutSeconds ?? null);
     })) {
         throw new MissionFlowError("Completed stages (including skipped stages) cannot be changed, removed, or reordered.");
     }
@@ -1429,7 +1575,17 @@ export function editConfiguredRun(prev, rawStages, now = new Date().toISOString(
         if (updated.when && updated.manualApproval) {
             throw new MissionFlowError(`${updated.title}: Manual approval gates cannot have a stage condition.`);
         }
-        return old ? updated : {
+        if (old) {
+            if (!stage.verify) delete updated.verify;
+            if (!stage.verifyTimeoutSeconds) delete updated.verifyTimeoutSeconds;
+            // An edited command is user/agent supplied, so it no longer needs repository approval.
+            if ((old.verify ?? "") !== (stage.verify ?? "")) {
+                delete updated.verification;
+                delete updated.verifySource;
+            }
+            return updated;
+        }
+        return {
             ...stage,
             status: "pending",
             attempt: removedById.get(stage.id)?.attempt ?? 0,
@@ -1537,8 +1693,11 @@ export function stopConfiguredRun(prev, now = new Date().toISOString()) {
 /**
  * Change one step's status. Completion requires concrete evidence: callers
  * must never mark a step done purely because a reply claims it is done.
+ * `verify` sets ("" clears) the step's verify command. A step with a verify
+ * command can only be marked done with a passing `verification` for that
+ * exact command, produced by the extension's runner.
  */
-export function updateStep(prev, { step, subStep, status, evidence, note }, now = new Date().toISOString(), meta = {}) {
+export function updateStep(prev, { step, subStep, status, evidence, note, verify, verifyTimeoutSeconds, verification }, now = new Date().toISOString(), meta = {}) {
     if (!prev || prev.steps.length === 0) throw new MissionFlowError("No mission plan exists yet; set a plan first.");
     if (!STEP_STATUSES.includes(status)) {
         throw new MissionFlowError(`status must be one of ${STEP_STATUSES.join(", ")}.`);
@@ -1552,9 +1711,19 @@ export function updateStep(prev, { step, subStep, status, evidence, note }, now 
     if (!target) {
         throw new MissionFlowError(`Sub-step ${step}.${subStep} does not exist; step ${step} has ${parent.subSteps?.length ?? 0} sub-steps.`);
     }
-    const cleanEvidence = oneLine(evidence, 300);
+    if (isSubStep && (verify !== undefined || verifyTimeoutSeconds !== undefined)) {
+        throw new MissionFlowError("verify and verifyTimeoutSeconds belong to a step, not a sub-step; omit subStep to change them.");
+    }
+    let cleanEvidence = oneLine(evidence, 300);
     const cleanNote = oneLine(note, 300);
 
+    if (verify !== undefined) applyVerify(target, verifyCommand(verify));
+    if (verifyTimeoutSeconds !== undefined) applyVerifyTimeout(target, verifyTimeout(verifyTimeoutSeconds));
+    if (status === "done" && !isSubStep && target.verify) {
+        target.verification = checkVerification(target.verify, verification, `Step ${i + 1}`);
+        // Only a command that actually passed can stand in for agent evidence.
+        if (!cleanEvidence && target.verification.ok) cleanEvidence = oneLine(`${describeVerification(target.verification)}.`, 300);
+    }
     if (status === "done" && !cleanEvidence) {
         throw new MissionFlowError(
             "Marking a step done requires `evidence` (what was verified, e.g. test output or a file check).",
@@ -1601,9 +1770,41 @@ export function updateStep(prev, { step, subStep, status, evidence, note }, now 
         }
     }
 
-    const changeText = `${isSubStep ? `Sub-step ${i + 1}.${subStep}` : `Step ${i + 1}`} → ${status}: ${target.title}${status === "blocked" ? ` — ${cleanNote}` : ""}`;
+    const verifyNote = status === "done" && !isSubStep && target.verification
+        ? (target.verification.ok ? " (verified)" : " (verify not run)") : "";
+    const changeText = `${isSubStep ? `Sub-step ${i + 1}.${subStep}` : `Step ${i + 1}`} → ${status}${verifyNote}: ${target.title}${status === "blocked" ? ` — ${cleanNote}` : ""}`;
     touchPlan(state, changeText, now);
     recordRevision(state, prev, { source: meta.source, action: "update-step", summary: changeText }, now);
+    return state;
+}
+
+/**
+ * Verify command and timeout that would apply to `step` after this update, or
+ * null. Sub-step updates never run the parent step's command.
+ */
+export function stepVerifySpec(state, { step, subStep, verify, verifyTimeoutSeconds }) {
+    if (!state?.steps?.length || subStep !== undefined) return null;
+    const i = stepIndex(state, step);
+    const current = state.steps[i];
+    return verifySpec({
+        verify: verify !== undefined ? verifyCommand(verify) : current.verify,
+        verifyTimeoutSeconds: verifyTimeoutSeconds !== undefined ? verifyTimeout(verifyTimeoutSeconds) : current.verifyTimeoutSeconds,
+    });
+}
+
+/** Keep a failed verify result on a step without changing its status. */
+export function recordStepVerification(prev, { step, subStep, verify, verifyTimeoutSeconds }, verification, now = new Date().toISOString()) {
+    if (!prev?.steps?.length || subStep !== undefined) return prev;
+    const state = clone(prev);
+    const i = stepIndex(state, step);
+    const target = state.steps[i];
+    if (verify !== undefined) applyVerify(target, verifyCommand(verify));
+    if (verifyTimeoutSeconds !== undefined) applyVerifyTimeout(target, verifyTimeout(verifyTimeoutSeconds));
+    if (target.verify !== verification?.command) return prev;
+    target.verification = compactVerification(verification);
+    target.updatedAt = now;
+    state.updatedAt = now;
+    addActivity(state, "verify", `Step ${i + 1} verification failed: ${describeVerification(verification)}`, now);
     return state;
 }
 

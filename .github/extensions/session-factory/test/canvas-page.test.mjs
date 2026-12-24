@@ -559,3 +559,27 @@ test("configured graph fans out and joins only after each branch completes or sk
         attempts: [{ outcome: 'completed', parallelGroup: 'checks', attemptId: 'run:1', childSessionId: 'child-b', evidence: 'Tests passed' }] })`);
     assert.match(history, /2\.0s.*Parallel group: checks.*branch attempt run:1.*data-open-session="child-b".*Tests passed/);
 });
+
+test("verify results render escaped in the drawer and on stage nodes, with the approval button", async () => {
+    let state = setPlan(null, { mission: "Ship", steps: [{ title: "Test", verify: "npm test", verifyTimeoutSeconds: 30 }] });
+    state = updateStep(state, { step: 1, status: "done", evidence: "ok", verification: {
+        command: "npm test", exitCode: 0, ok: true, timedOut: false, durationMs: 1500, output: "<all> passed", at: "2025-01-01T10:00:00Z",
+    } });
+    const page = await bootCanvas({ state: stateOf(state) });
+    page.evaluate("openDrawer(null, 1)");
+    const drawer = page.el("drawer-info").innerHTML;
+    assert.match(drawer, /Verification<\/dt><dd><code>npm test<\/code> <span class="muted">timeout 30s/);
+    assert.match(drawer, /class="verify ok">✓ passed · exit 0 · 1\.5s/);
+    assert.match(drawer, /&lt;all&gt; passed/);
+    const graph = page.evaluate(`configuredGraph(${JSON.stringify([
+        { id: "lint", title: "Lint", status: "active", verify: "npm run lint", verifyTimeoutSeconds: 60,
+            verification: { command: "npm run lint", exitCode: 2, ok: false, output: "<err>", durationMs: 10 },
+            verifyApproval: "required", verifyApprovalCommand: "npm run lint", verifyApprovalSource: "/repo/.github/session-factory.json" },
+        { id: "smoke", title: "Smoke", status: "skipped", skipReason: "no changes", verify: "npm run smoke" },
+    ])}, 'lint')`);
+    assert.match(graph, /Verify: <code>npm run lint<\/code> <span class="muted">timeout 60s<\/span> · <span class="verify fail">✗ failed · exit 2/);
+    assert.match(graph, /<pre class="verify-out">&lt;err&gt;<\/pre>/);
+    assert.match(graph, /data-verify-approve="lint">Approve verify command/);
+    assert.match(graph, /Verify not run: stage skipped/);
+    assert.doesNotMatch(graph, /npm run smoke/);
+});

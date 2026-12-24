@@ -1,5 +1,6 @@
 import { normalizeStageCondition } from "./stage-conditions.mjs";
 import { parallelGroupId, validateParallelGroups } from "./parallel-stages.mjs";
+import { MAX_VERIFY_COMMAND_CHARS, normalizeVerifyTimeout } from "./verify.mjs";
 
 export const STAGE_CATALOG = Object.freeze([
     {
@@ -189,6 +190,12 @@ export function normalizeCustomStage(input, takenIds = new Set(), { idPrefix = "
         stage.parallelGroup = parallelGroup;
         validateParallelGroups([stage]);
     }
+    const verify = customText(input?.verify, "Verify command", MAX_VERIFY_COMMAND_CHARS, { required: false });
+    if (verify) {
+        stage.verify = verify;
+        const timeout = normalizeVerifyTimeout(input?.verifyTimeoutSeconds);
+        if (timeout) stage.verifyTimeoutSeconds = timeout;
+    }
     return stage;
 }
 
@@ -206,7 +213,12 @@ export function mergeCatalog(customStages = []) {
         const stage = normalizeCustomStage(raw, taken);
         if (taken.has(stage.id)) throw new Error(`Duplicate custom stage ID: ${stage.id}.`);
         taken.add(stage.id);
-        return { ...stage, requires: stage.requires ?? [], custom: true, ...(raw?.owner ? { owner: String(raw.owner) } : {}) };
+        return {
+            ...stage, requires: stage.requires ?? [], custom: true,
+            ...(raw?.owner ? { owner: String(raw.owner) } : {}),
+            // The repository file a verify command came from; running it needs the user's approval.
+            ...(stage.verify && typeof raw?.verifySource === "string" && raw.verifySource ? { verifySource: raw.verifySource } : {}),
+        };
     });
     const knownIds = new Set([...catalogById.keys(), ...taken]);
     const byAnchor = new Map();

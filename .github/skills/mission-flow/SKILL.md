@@ -15,10 +15,10 @@ Tools:
 | Tool | Use |
 | --- | --- |
 | `mission_flow_get` | Read mission, steps, active step, blocker and progress. |
-| `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`, each a title string or `{title, subSteps}` with an array of title strings). Set `newMission: true` for a distinct goal to archive the previous plan. |
-| `mission_flow_update_step` | Set a step or optional 1-based `subStep` within that step to `pending`, `active`, `done` (needs `evidence`), `blocked` (needs `note`) or `skipped` (excluded from progress). |
+| `mission_flow_set_plan` | Create or revise the plan (`mission` + ordered `steps`, each a title string or `{title, subSteps, verify, verifyTimeoutSeconds}` with an array of sub-step title strings). Set `newMission: true` for a distinct goal to archive the previous plan. `verify` attaches a check command to the step (timeout 1–900 s, default 120). |
+| `mission_flow_update_step` | Set a step or optional 1-based `subStep` within that step to `pending`, `active`, `done` (needs `evidence`), `blocked` (needs `note`) or `skipped` (excluded from progress). If the step has a `verify` command, Session Factory runs it when the step itself is marked `done` and rejects `done` on a non-zero exit; fix the cause and retry. |
 | `mission_flow_set_blocker` | Record a blocker (optionally on a step) or clear it with an empty `reason`. |
-| `mission_flow_complete_configured_stage` | Complete the active configured stage using its exact stage/attempt IDs and concrete evidence. |
+| `mission_flow_complete_configured_stage` | Complete the active configured stage using its exact stage/attempt IDs and concrete evidence. A stage verify command is run first and must exit 0; a repository command the user has not approved yet is recorded as not run and does not block. |
 | `mission_flow_fail_configured_stage` | Report a failed configured stage using its exact stage/attempt IDs and concrete evidence. |
 | `mission_flow_suggest_configured_run_edit` | Propose (but never apply) an edit to a configured run; the user approves or rejects it in the canvas. |
 | `mission_flow_link_work_item` | Only when the user asks: link the mission (or, after that, a step) to a GitHub issue or Azure DevOps work item, or `unlink`. |

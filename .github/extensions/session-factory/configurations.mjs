@@ -11,6 +11,7 @@ import { settingsFilePath } from "./settings.mjs";
 import { parallelGroupId, validateParallelGroups } from "./parallel-stages.mjs";
 import { buildCatalogStages, getCatalogStage, isRemovedStageId, mergeCatalog, normalizeCustomStage, STAGE_CATALOG } from "./stage-catalog.mjs";
 import { normalizeStageCondition } from "./stage-conditions.mjs";
+import { MAX_VERIFY_COMMAND_CHARS, normalizeVerifyTimeout } from "./verify.mjs";
 
 const MAX_CONFIGURATIONS = 50;
 const MAX_STAGES = 30;
@@ -66,11 +67,15 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
             const id = String(stage?.id ?? randomUUID());
             if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw userError("Stage IDs must be unique and contain only letters, numbers, _ or -.");
             ids.add(id);
+            const verify = String(stage?.verify ?? "").replace(/\s+/g, " ").trim();
+            if (verify.length > MAX_VERIFY_COMMAND_CHARS) throw userError(`Verify command must be ${MAX_VERIFY_COMMAND_CHARS} characters or fewer.`);
             let when;
             let parallelGroup;
+            let verifyTimeoutSeconds = null;
             try {
                 when = normalizeStageCondition(stage?.when);
                 parallelGroup = parallelGroupId(stage?.parallelGroup);
+                verifyTimeoutSeconds = verify ? normalizeVerifyTimeout(stage?.verifyTimeoutSeconds) : null;
             } catch (err) {
                 throw userError(err.message);
             }
@@ -87,6 +92,8 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
                     ...(stage.manualApproval ? { manualApproval: true } : {}),
                     ...(stage.userInput ? { userInput: stage.userInput } : {}),
                 } : {}),
+                ...(verify ? { verify } : {}),
+                ...(verifyTimeoutSeconds ? { verifyTimeoutSeconds } : {}),
             };
         });
         try {
@@ -288,20 +295,21 @@ async function saveUserStages(repoRoot, owner, stages) {
     await writeJson(userStagesFilePath(repoRoot, owner), { version: 1, stages });
 }
 
-function allCustomStages(repoConfig, userStages) {
+function allCustomStages(repoConfig, userStages, repoRoot = null) {
     const shared = new Set(repoConfig.customStages.map((stage) => stage.id));
+    const source = (relative) => (repoRoot ? join(repoRoot, ...relative.split("/")) : relative);
     return [
-        ...repoConfig.customStages,
+        ...repoConfig.customStages.map((stage) => ({ ...stage, verifySource: source(REPO_CONFIG_PATH) })),
         // A stage in both files is a half-finished migration; the shared copy wins until it completes.
         ...[...userStages].flatMap(([owner, stages]) => stages
             .filter((stage) => !shared.has(stage.id))
-            .map((stage) => ({ ...stage, owner }))),
+            .map((stage) => ({ ...stage, owner, verifySource: source(userStagesRelativePath(owner)) }))),
     ];
 }
 
-function repoCatalog(repoConfig, userStages = new Map()) {
+function repoCatalog(repoConfig, userStages = new Map(), repoRoot = null) {
     try {
-        return mergeCatalog(allCustomStages(repoConfig, userStages));
+        return mergeCatalog(allCustomStages(repoConfig, userStages, repoRoot));
     } catch (err) {
         throw userError(`Custom stages: ${err.message}`);
     }
@@ -310,7 +318,7 @@ function repoCatalog(repoConfig, userStages = new Map()) {
 async function loadRepoState(repoRoot) {
     const repoConfig = await loadRepoConfig(repoRoot);
     const userStages = await loadUserStages(repoRoot);
-    return { repoConfig, userStages, catalog: repoCatalog(repoConfig, userStages) };
+    return { repoConfig, userStages, catalog: repoCatalog(repoConfig, userStages, repoRoot) };
 }
 
 /** A repository entry stores only stage IDs; stages resolve from the repository catalog. */

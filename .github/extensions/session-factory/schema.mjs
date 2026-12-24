@@ -10,6 +10,7 @@
 // - `schemaVersion` drives the migration chain and the read-only-on-newer rule.
 //   Files without it are schema 0 (no `version` either) or schema 1.
 
+import { createHash } from "node:crypto";
 import { normalizeStageCondition } from "./stage-conditions.mjs";
 import { parallelGroupId, validateParallelGroups } from "./parallel-stages.mjs";
 
@@ -25,6 +26,17 @@ export const MAX_PLAN_HISTORY = 50;
 export const MAX_RETIRED_STEPS = 30;
 export const MAX_ESTIMATE_MINUTES = 525600;
 export const PLAN_CHANGE_SOURCES = ["agent", "user", "system"];
+export const MAX_VERIFY_COMMAND_CHARS = 500;
+export const DEFAULT_VERIFY_TIMEOUT_SECONDS = 120;
+export const MAX_VERIFY_TIMEOUT_SECONDS = 900;
+export const MAX_VERIFY_OUTPUT_CHARS = 2000;
+export const MAX_VERIFY_APPROVALS = 500;
+/** Why a verify command was recorded without running. */
+export const VERIFY_SKIPPED = Object.freeze({
+    awaitingApproval: "awaiting-approval",
+    noWorkingDirectory: "no-working-directory",
+});
+const VERIFY_SKIP_REASONS = Object.values(VERIFY_SKIPPED);
 
 /** Thrown when a file cannot be repaired and must be quarantined. */
 export class SchemaError extends Error {}
@@ -42,6 +54,107 @@ function cleanStepEstimate(step, repairs, label, isSubStep = false) {
         repairs.push(`${label}.estimateMinutes was invalid; dropped.`);
         delete step.estimateMinutes;
     }
+}
+
+// ---- Verify commands and their results ----
+
+function isVerifyCommand(value) {
+    return typeof value === "string" && !!value.trim() && value.length <= MAX_VERIFY_COMMAND_CHARS && !/[\r\n]/.test(value);
+}
+
+function isVerifyTimeout(value) {
+    return Number.isInteger(value) && value >= 1 && value <= MAX_VERIFY_TIMEOUT_SECONDS;
+}
+
+/** A recorded verify result: a run (exit code, output tail) or a "not run" record. */
+export function isVerification(v) {
+    return isObject(v) && isVerifyCommand(v.command) && typeof v.ok === "boolean"
+        && (v.exitCode == null || Number.isInteger(v.exitCode))
+        && (v.ok !== true || (v.exitCode === 0 && v.skipped === undefined))
+        && (v.timedOut === undefined || typeof v.timedOut === "boolean")
+        && (v.durationMs === undefined || (Number.isFinite(v.durationMs) && v.durationMs >= 0))
+        && (v.output === undefined || (typeof v.output === "string" && v.output.length <= MAX_VERIFY_OUTPUT_CHARS))
+        && (v.skipped === undefined || VERIFY_SKIP_REASONS.includes(v.skipped))
+        && (v.source === undefined || (typeof v.source === "string" && !!v.source))
+        && (v.cwd == null || typeof v.cwd === "string")
+        && (v.at === undefined || (typeof v.at === "string" && Number.isFinite(Date.parse(v.at))));
+}
+
+/**
+ * Repair `verify`, `verifyTimeoutSeconds`, `verifySource` and `verification` on a
+ * step, run stage or dispatch snapshot. A malformed repository source drops the
+ * command rather than the source, so a damaged file can never skip approval.
+ */
+function cleanVerifyFields(holder, repairs, label, { allowed = true, allowSource = false } = {}) {
+    const keys = ["verify", "verifyTimeoutSeconds", "verifySource", "verification"];
+    if (!keys.some((key) => holder[key] !== undefined)) return;
+    const drop = (...names) => names.forEach((key) => delete holder[key]);
+    if (!allowed) {
+        repairs.push(`${label} verify fields dropped: only steps and stages can carry verify commands.`);
+        drop(...keys);
+        return;
+    }
+    if (holder.verify !== undefined && !isVerifyCommand(holder.verify)) {
+        repairs.push(`${label}.verify was invalid; dropped with its timeout and source.`);
+        drop("verify", "verifyTimeoutSeconds", "verifySource");
+    }
+    if (holder.verifySource !== undefined) {
+        if (!allowSource) {
+            repairs.push(`${label}.verifySource is only valid on configured stages; dropped.`);
+            drop("verifySource");
+        } else if (typeof holder.verifySource !== "string" || !holder.verifySource || holder.verify === undefined) {
+            repairs.push(`${label}.verifySource was invalid; its verify command was dropped so it cannot skip approval.`);
+            drop("verify", "verifyTimeoutSeconds", "verifySource");
+        }
+    }
+    if (holder.verifyTimeoutSeconds !== undefined && (holder.verify === undefined || !isVerifyTimeout(holder.verifyTimeoutSeconds))) {
+        repairs.push(`${label}.verifyTimeoutSeconds was invalid; dropped (the ${DEFAULT_VERIFY_TIMEOUT_SECONDS}s default applies).`);
+        drop("verifyTimeoutSeconds");
+    }
+    if (holder.verification !== undefined && !isVerification(holder.verification)) {
+        repairs.push(`${label}.verification was malformed; dropped.`);
+        drop("verification");
+    }
+}
+
+function hasValidVerifyDefinition(stage) {
+    return (stage.verify === undefined && stage.verifyTimeoutSeconds === undefined && stage.verifySource === undefined)
+        || (isVerifyCommand(stage.verify)
+            && (stage.verifyTimeoutSeconds === undefined || isVerifyTimeout(stage.verifyTimeoutSeconds))
+            && (stage.verifySource === undefined || (typeof stage.verifySource === "string" && !!stage.verifySource)));
+}
+
+/** Approval key: the exact command and the absolute file it came from. */
+export function verifyApprovalKey(command, source) {
+    return createHash("sha256").update(`${source}\n${command}`).digest("hex");
+}
+
+/**
+ * Validate the verify-approvals file. Keeps entries whose key matches their exact
+ * command and source (so an edited command is never treated as approved),
+ * de-duplicates by key, and caps the list.
+ */
+export function validateVerifyApprovals(raw) {
+    const repairs = [];
+    if (!isObject(raw) || !Array.isArray(raw.approvals)) {
+        if (raw !== undefined) repairs.push("verify approvals were malformed; none are trusted.");
+        return { approvals: [], repairs };
+    }
+    const byKey = new Map();
+    for (const [i, entry] of raw.approvals.entries()) {
+        if (!isObject(entry) || !isVerifyCommand(entry.command) || typeof entry.source !== "string" || !entry.source
+            || entry.key !== verifyApprovalKey(entry.command, entry.source)
+            || (entry.approvedAt !== undefined && !(typeof entry.approvedAt === "string" && Number.isFinite(Date.parse(entry.approvedAt))))) {
+            repairs.push(`approvals[${i}] dropped: malformed or its key does not match its command and source.`);
+            continue;
+        }
+        byKey.delete(entry.key);
+        byKey.set(entry.key, { key: entry.key, command: entry.command, source: entry.source,
+            ...(entry.approvedAt ? { approvedAt: entry.approvedAt } : {}) });
+    }
+    const approvals = [...byKey.values()].slice(-MAX_VERIFY_APPROVALS);
+    if (approvals.length < byKey.size) repairs.push(`approvals capped at ${MAX_VERIFY_APPROVALS}.`);
+    return { approvals, repairs };
 }
 
 function defaultTurn() {
@@ -183,6 +296,7 @@ function cleanSteps(steps, repairs, label, isSubStep = false) {
         }
         const step = { ...s };
         cleanStepEstimate(step, repairs, `${label}[${i}]`, isSubStep);
+        cleanVerifyFields(step, repairs, `${label}[${i}]`, { allowed: !isSubStep });
         if (!STEP_STATUSES.includes(step.status)) {
             repairs.push(`${label}[${i}] status ${JSON.stringify(step.status)} reset to "pending".`);
             step.status = "pending";
@@ -220,6 +334,7 @@ function isPinnedStage(stage) {
         && (stage.manualApproval === undefined || typeof stage.manualApproval === "boolean")
         && (stage.retryTargetId == null || typeof stage.retryTargetId === "string")
         && (stage.userInput == null || typeof stage.userInput === "string")
+        && hasValidVerifyDefinition(stage)
         && hasValidPinnedCondition(stage);
 }
 
@@ -286,7 +401,19 @@ function cleanRunStages(stages, repairs, label) {
         if (stage.attemptHistory !== undefined && (!Array.isArray(stage.attemptHistory) || attempts.length !== stage.attemptHistory.length)) {
             repairs.push(`${label}.${stage.id}.attemptHistory contained malformed data; dropped invalid entries.`);
         }
-        return { ...stage, attemptHistory: attempts };
+        const cleaned = { ...stage, attemptHistory: attempts.map((attempt) => {
+            if (attempt.verification === undefined || isVerification(attempt.verification)) return attempt;
+            repairs.push(`${label}.${stage.id}.attemptHistory verification was malformed; dropped.`);
+            const { verification, ...rest } = attempt;
+            return rest;
+        }) };
+        cleanVerifyFields(cleaned, repairs, `${label}.${stage.id}`, { allowSource: true });
+        if (isObject(cleaned.dispatchSnapshot)) {
+            cleaned.dispatchSnapshot = { ...cleaned.dispatchSnapshot };
+            cleanVerifyFields(cleaned.dispatchSnapshot, repairs, `${label}.${stage.id}.dispatchSnapshot`, { allowSource: true });
+            if (cleaned.dispatchSnapshot.verification !== undefined) delete cleaned.dispatchSnapshot.verification;
+        }
+        return cleaned;
     });
 }
 

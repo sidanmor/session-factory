@@ -44,6 +44,7 @@ import {
     completeConfiguredStage,
     configuredReadyStages,
     configuredStagePrompt,
+    configuredStageVerifySpec,
     confirmConfiguredDispatch,
     createDraft,
     editConfiguredRun,
@@ -61,7 +62,9 @@ import {
     recordPrompt,
     reportParallelBranch,
     recordConfiguredRollback,
+    recordConfiguredStageVerification,
     recordReply,
+    recordStepVerification,
     recordToolActivity,
     recordCompletionSignals,
     recordTurnEnd,
@@ -79,6 +82,7 @@ import {
     setStateWarningHandler,
     shouldProcessSessionIdle,
     startConfiguredRun,
+    stepVerifySpec,
     stopConfiguredRun,
     summarizeConfiguredRunHistory,
     suggestConfiguredRunEdit,
@@ -121,13 +125,14 @@ import {
     setDefaultConfiguration,
 } from "./configurations.mjs";
 import { exportFilename, exportFlow, normalizeExportFormat } from "./export.mjs";
-import { scanMissionHistory, scanSessions } from "./dashboard.mjs";
+import { scanMissionHistory, scanSessions, workspaceMetadata } from "./dashboard.mjs";
 import { loadTeamConfig, readTeamSummaries, teamDestination, teamPublisher, TeamDashboardError } from "./team-dashboard.mjs";
 import { agentSourceId, canOpenSession, parseChildSession, readChildren } from "./nesting.mjs";
 import {
     applySyncResult, createCliRunner, linkWorkItem, syncWorkItems, unlinkWorkItem, workItemLines,
 } from "./workitems.mjs";
 import { parallelBranchAttempt, parallelLaunchPrompt, PARALLEL_REPORT_PREFIX, parseParallelReport } from "./parallel-stages.mjs";
+import { approveVerifyCommand, describeVerification, isVerifyApproved, pickWorkingDirectory, runVerifyCommand, skippedVerification, VERIFY_SKIPPED } from "./verify.mjs";
 
 const CANVAS_INSTANCE_ID = "session-factory-mission-flow";
 const NUDGE_PREFIX = "[Session Factory]";
@@ -276,6 +281,70 @@ const NO_WORKSPACE = {
     resultType: "failure",
 };
 
+// Verify commands run where the session works. The joined session object has no
+// working-directory property, so ask the runtime (metadata snapshot), then fall
+// back to directories the runtime reported through hooks or the canvas host.
+// Never guess: with no existing directory the command is recorded as not run.
+let hookWorkingDirectory = null;
+async function resolveVerifyWorkingDirectory() {
+    let snapshot = null;
+    try {
+        snapshot = await session?.rpc?.metadata?.snapshot?.();
+    } catch {
+        // Older runtimes; use the reported directories instead.
+    }
+    return pickWorkingDirectory([
+        snapshot?.executionWorkingDirectory,
+        snapshot?.workingDirectory,
+        hookWorkingDirectory,
+        lastWorkingDirectory,
+    ]);
+}
+
+// Run a verify spec, or record why it was not run (repository command awaiting
+// the user's approval, or no known working directory).
+// `workingDirectory` pins the directory (a parallel branch's worktree) with no fallback.
+async function runVerifySpec(spec, options = {}) {
+    if (spec.source && !(await isVerifyApproved(spec.command, spec.source))) {
+        return skippedVerification(spec.command, VERIFY_SKIPPED.awaitingApproval, { source: spec.source });
+    }
+    const cwd = Object.hasOwn(options, "workingDirectory")
+        ? await pickWorkingDirectory([options.workingDirectory])
+        : await resolveVerifyWorkingDirectory();
+    if (!cwd) return skippedVerification(spec.command, VERIFY_SKIPPED.noWorkingDirectory, { source: spec.source });
+    const result = await runVerifyCommand(spec.command, { cwd, timeoutMs: spec.timeoutSeconds * 1000 });
+    return spec.source ? { ...result, source: spec.source } : result;
+}
+
+const isFailedRun = (verification) => verification && !verification.ok && !verification.skipped;
+
+// The verify settings that apply to a run stage: the dispatched snapshot while an attempt is out.
+function stageVerifyTarget(stage) {
+    return ["sending", "sent"].includes(stage?.dispatchState) && stage.dispatchSnapshot ? stage.dispatchSnapshot : stage;
+}
+
+// Tell the canvas which repository-sourced verify commands still need approval.
+async function decorateRun(run) {
+    if (!run?.stages?.length) return run;
+    const stages = await Promise.all(run.stages.map(async (stage) => {
+        const target = stageVerifyTarget(stage);
+        if (!target?.verify || !target.verifySource) return stage;
+        const approved = await isVerifyApproved(target.verify, target.verifySource).catch(() => false);
+        return { ...stage, verifyApproval: approved ? "approved" : "required", verifyApprovalCommand: target.verify, verifyApprovalSource: target.verifySource };
+    }));
+    return { ...run, stages };
+}
+
+function verifyFailure(headline, verification) {
+    return {
+        textResultForLlm: [
+            `${headline} ${describeVerification(verification)} (cwd: ${verification.cwd}).`,
+            verification.output ? `Output tail:\n${verification.output}` : "No output.",
+        ].join("\n"),
+        resultType: "failure",
+    };
+}
+
 function runLines(run) {
     if (!run) return [];
     const lines = [`Session Factory run: ${run.configurationName}, flow revision ${run.revision}, status ${run.status}.`];
@@ -288,6 +357,7 @@ function runLines(run) {
         const snapshot = stage.dispatchSnapshot ?? stage;
         lines.push(`Current configured stage ID: ${stage.id}; attempt ID: ${stage.attemptId ?? "not dispatched yet"}.`);
         lines.push(`Completion criterion: ${snapshot.completionCriterion}`);
+        if (snapshot.verify) lines.push(`Verify command (run by Session Factory on completion): ${snapshot.verify}`);
     }
     return lines;
 }
@@ -317,7 +387,7 @@ function asToolResult(state, headline) {
 }
 
 function toolStepLine(number, st) {
-    return `${number}. [${st.status}] ${st.title}${st.estimateMinutes === undefined ? "" : ` (estimate: ${st.estimateMinutes} min)`}${st.evidence ? ` (evidence: ${st.evidence})` : ""}${st.note ? ` (note: ${st.note})` : ""}`;
+    return `${number}. [${st.status}] ${st.title}${st.verify ? ` (verify: ${st.verify})` : ""}${st.estimateMinutes === undefined ? "" : ` (estimate: ${st.estimateMinutes} min)`}${st.evidence ? ` (evidence: ${st.evidence})` : ""}${st.note ? ` (note: ${st.note})` : ""}`;
 }
 
 // Work-item sync runs outside the state queue (CLI calls can be slow); one pass at a time.
@@ -391,13 +461,15 @@ const tools = [
                                         anyOf: [{ type: "integer", minimum: 1, maximum: MAX_ESTIMATE_MINUTES }, { type: "null" }],
                                         description: "Optional estimate in minutes. Omit to retain it on revision; null clears it.",
                                     },
+                                    verify: { type: "string", description: "Optional shell command Session Factory runs (in the session's working directory) when this step itself is marked done (not its sub-steps); a non-zero exit rejects done. Empty string clears it." },
+                                    verifyTimeoutSeconds: { type: "integer", minimum: 1, maximum: 900, description: "Optional verify timeout in seconds (default 120, max 900)." },
                                 },
                                 required: ["title"],
                                 additionalProperties: false,
                             },
                         ],
                     },
-                    description: "Ordered step titles or objects with title, optional subSteps and optional estimateMinutes. Omit subSteps to keep a matching step's checklist; pass [] to clear it.",
+                    description: "Ordered step titles or objects with title, optional subSteps, estimateMinutes, verify and verifyTimeoutSeconds. Omit subSteps to keep a matching step's checklist; pass [] to clear it. A plain string keeps an existing step's verify settings.",
                 },
             },
             required: ["mission", "steps"],
@@ -410,22 +482,35 @@ const tools = [
     {
         name: "mission_flow_update_step",
         description:
-            "Set the status of a step or one of its sub-steps. Only one parent step is active at a time; sub-step updates do not change parent status or the mission blocker. `done` REQUIRES verified `evidence`; `blocked` requires a `note`.",
+            "Set the status of a step or one of its sub-steps. Only one parent step is active at a time; sub-step updates do not change parent status or the mission blocker. `done` REQUIRES verified `evidence`; `blocked` requires a `note`. If the step has a verify command, Session Factory runs it when the step itself (not a sub-step) is marked done and rejects done on a non-zero exit (evidence then defaults to the verify result). If no working directory can be determined, or a command needs approval, it is recorded as not run and done needs your own evidence.",
         parameters: {
             type: "object",
             properties: {
                 step: { type: "integer", minimum: 1, description: "1-based step number." },
                 subStep: { type: "integer", minimum: 1, description: "Optional 1-based sub-step number within the parent step." },
                 status: { type: "string", enum: ["pending", "active", "done", "blocked", "skipped"] },
-                evidence: { type: "string", description: "Required for done: concrete verification performed." },
+                evidence: { type: "string", description: "Required for done unless a verify command passes: concrete verification performed." },
                 note: { type: "string", description: "Short note; required for blocked (the blocker reason)." },
+                verify: { type: "string", description: "Optional: set this step's verify command (empty string clears it). It runs in the session's working directory with a timeout whenever the step is marked done." },
+                verifyTimeoutSeconds: { type: "integer", minimum: 1, maximum: 900, description: "Optional verify timeout in seconds (default 120, max 900)." },
             },
             required: ["step", "status"],
         },
         handler: toolHandler(async (ws, args) => {
-            const next = await withState(ws, (cur) => updateStep(cur, args));
+            let verification;
+            if (args.status === "done") {
+                const spec = stepVerifySpec(await loadState(missionFilePath(ws)), args);
+                if (spec) {
+                    verification = await runVerifySpec(spec);
+                    if (isFailedRun(verification)) {
+                        await withState(ws, (cur) => recordStepVerification(cur, args, verification));
+                        return verifyFailure(`Step ${args.step} was not marked done.`, verification);
+                    }
+                }
+            }
+            const next = await withState(ws, (cur) => updateStep(cur, { ...args, verification }));
             const label = args.subStep === undefined ? `Step ${args.step}` : `Sub-step ${args.step}.${args.subStep}`;
-            return asToolResult(next, `${label} updated.`);
+            return asToolResult(next, `${label} updated.${verification ? ` ${describeVerification(verification)}.` : ""}`);
         }),
     },
     {
@@ -448,7 +533,7 @@ const tools = [
     {
         name: "mission_flow_complete_configured_stage",
         description:
-            "Report completion of the active Session Factory configured stage. Call only after verifying the stage's completion criterion; include concrete evidence and the exact stage and attempt IDs supplied in the stage instructions.",
+            "Report completion of the active Session Factory configured stage. Call only after verifying the stage's completion criterion; include concrete evidence and the exact stage and attempt IDs supplied in the stage instructions. If the stage has a verify command, Session Factory runs it first and rejects completion on a non-zero exit. A repository-sourced command the user has not approved yet, or one with no known working directory, is recorded as not run and does not block completion.",
         parameters: {
             type: "object",
             properties: {
@@ -459,8 +544,17 @@ const tools = [
             required: ["stageId", "attemptId", "evidence"],
         },
         handler: toolHandler(async (ws, args) => {
-            const next = await withState(ws, (cur) => completeConfiguredStage(cur, args));
-            return asToolResult(next, "Configured stage completion recorded.");
+            let verification;
+            const spec = configuredStageVerifySpec(await loadState(missionFilePath(ws)), args);
+            if (spec) {
+                verification = await runVerifySpec(spec);
+                if (isFailedRun(verification)) {
+                    await withState(ws, (cur) => recordConfiguredStageVerification(cur, args, verification));
+                    return verifyFailure("The stage was not completed. Fix the cause and report completion again, or call mission_flow_fail_configured_stage.", verification);
+                }
+            }
+            const next = await withState(ws, (cur) => completeConfiguredStage(cur, { ...args, verification }));
+            return asToolResult(next, `Configured stage completion recorded.${verification ? ` ${describeVerification(verification)}.` : ""}`);
         }),
     },
     {
@@ -521,6 +615,8 @@ const tools = [
                             retryTargetId: { type: "string" },
                             manualApproval: { type: "boolean" },
                             userInput: { type: "string" },
+                            verify: { type: "string", description: "Optional shell command Session Factory runs when the stage is reported complete." },
+                            verifyTimeoutSeconds: { type: "integer", minimum: 1, maximum: 900, description: "Optional verify timeout in seconds (default 120)." },
                         },
                         required: ["id", "title", "instructions", "completionCriterion"],
                     },
@@ -841,13 +937,38 @@ async function guardParallelLaunch(input) {
     launchPrompts.delete(attemptId);
 }
 
+// A parallel branch's verify command runs in that branch session's own working
+// directory, read from its workspace.yaml; the parent's directory is never used.
+async function branchWorkingDirectory(ws, childSessionId) {
+    if (!SESSION_ID_RE.test(String(childSessionId ?? ""))) return null;
+    return (await workspaceMetadata(join(dirname(ws), childSessionId))).cwd;
+}
+
+async function branchVerification(ws, report, from) {
+    if (report.outcome !== "completed") return undefined;
+    const spec = configuredStageVerifySpec(await loadState(missionFilePath(ws)), report, from);
+    if (!spec) return undefined;
+    return runVerifySpec(spec, { workingDirectory: await branchWorkingDirectory(ws, from) });
+}
+
+// A report that no longer matches (or raced a verify-command change) is ignored.
+function applyParallelReport(cur, report, from, verification) {
+    try {
+        return reportParallelBranch(cur, { ...report, verification }, from);
+    } catch (err) {
+        if (err instanceof MissionFlowError) return cur;
+        throw err;
+    }
+}
+
 async function receiveParallelReport(from, content) {
     const report = parseParallelReport(content);
     const ws = workspaceOrNull(session);
     if (!report || !ws) return;
+    const verification = await branchVerification(ws, report, from);
     let accepted = false;
     const state = await withState(ws, (cur) => {
-        const next = reportParallelBranch(cur, report, from);
+        const next = applyParallelReport(cur, report, from, verification);
         accepted = next !== cur;
         const branch = parallelBranches(cur?.run).find((stage) => stage.id === report.stageId && stage.attemptId === report.attemptId);
         if (cur?.run?.status === "running" && branch?.dispatchState === "sending") {
@@ -862,14 +983,20 @@ async function receiveParallelReport(from, content) {
 async function recordParallelLaunch(attemptId, child) {
     const ws = workspaceOrNull(session);
     if (!ws) return;
-    const state = await withState(ws, (cur) => {
+    let early = null;
+    let state = await withState(ws, (cur) => {
         const next = bindParallelBranch(cur, attemptId, child.id);
         if (next === cur) return cur;
         const key = `${attemptId}/${child.id}`;
-        const early = earlyBranchReports.get(key);
+        early = earlyBranchReports.get(key) ?? null;
         earlyBranchReports.delete(key);
-        return early ? reportParallelBranch(next, early, child.id) : next;
+        return next;
     });
+    if (early) {
+        // Verify now that the branch is bound to its child session.
+        const verification = await branchVerification(ws, early, child.id);
+        state = await withState(ws, (cur) => applyParallelReport(cur, early, child.id, verification));
+    }
     if (!activeRunMessageId && !runDispatchPending) await dispatchReady(session, state);
 }
 
@@ -1136,7 +1263,7 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                             readOnly: isReadOnlyState(current),
                         });
                     }
-                    return sendJson(200, { run: current?.run ?? null });
+                    return sendJson(200, { run: await decorateRun(current?.run ?? null) });
                 }
                 if (req.method !== "POST") return sendJson(405, { error: "Method not allowed." });
                 if (!ws || !live) return sendJson(400, { error: "This session has no workspace." });
@@ -1178,14 +1305,22 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                         next = await withState(ws, (cur) => requestConfiguredRunRestart(cur));
                     } else if (body.action === "stop") {
                         next = await withState(ws, (cur) => stopConfiguredRun(cur));
+                    } else if (body.action === "approve-verify") {
+                        // One-time approval of a repository-sourced verify command, keyed by command + source file.
+                        const stage = current?.run?.stages?.find((item) => item.id === String(body.stageId ?? ""));
+                        const target = stageVerifyTarget(stage);
+                        if (!target?.verify || !target.verifySource) return sendJson(400, { error: "This stage has no repository verify command to approve." });
+                        await approveVerifyCommand(target.verify, target.verifySource);
+                        next = current;
                     } else if (body.action === "save-as-configuration") {
                         const run = current?.run;
                         if (!run) return sendJson(400, { error: "There is no configured run to save." });
                         const configuration = await saveConfiguration({
                             name: body.name,
                             stages: run.stages.map(({ id, title, instructions, completionCriterion, when, parallelGroup,
-                                retryTargetId, requires, manualApproval, userInput }) => ({
+                                retryTargetId, requires, manualApproval, userInput, verify, verifyTimeoutSeconds }) => ({
                                 id, title, instructions, completionCriterion, when, parallelGroup, retryTargetId, requires, manualApproval, userInput,
+                                ...(verify ? { verify } : {}), ...(verifyTimeoutSeconds ? { verifyTimeoutSeconds } : {}),
                             })),
                         }, { repoRoot: await getRepoRoot() });
                         return sendJson(200, { configuration });
@@ -1198,7 +1333,8 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                 }
                 if (dispatchAttemptId) await dispatchConfiguredStage(live, dispatchAttemptId, { preparedRunId: next.run.id });
                 const latest = dispatchAttemptId ? await loadState(missionFilePath(ws)) : next;
-                return sendJson(200, summarize(latest));
+                const result = summarize(latest);
+                return sendJson(200, { ...result, run: await decorateRun(result.run) });
             }
             if (url.pathname === "/export") {
                 const body = req.method === "POST" ? await readJsonBody(req) : Object.fromEntries(url.searchParams);
@@ -1267,8 +1403,10 @@ async function startServer(getSession, getWorkingDirectory = () => null) {
                     ...steps.filter((step) => step.status === "active"),
                     ...steps.filter((step) => step.status !== "active"),
                 ]) : {};
+                const summary = summarize(state);
                 sendJson(200, {
-                    ...summarize(state),
+                    ...summary,
+                    ...(authorized && summary.run ? { run: await decorateRun(summary.run) } : {}),
                     ...nested,
                     ...(ws && authorized ? { gitHubStatuses: statuses, supervisor: supervisorSnapshot(state, statuses) } : {}),
                     decisionTimeouts: settings.autoAnswerRecommendedChoices ? decisionTimeoutSnapshot() : [],
@@ -1388,6 +1526,7 @@ session = await joinSession({
             onPreToolUse: guardParallelLaunch,
             onUserPromptSubmitted: async (input) => {
                 if (input.workingDirectory) lastWorkingDirectory = input.workingDirectory;
+                if (!input?.agentId && typeof input?.workingDirectory === "string") hookWorkingDirectory = input.workingDirectory;
                 supervisorEpoch++;
                 supervisorConfiguredTurn = false;
                 if (input.prompt?.startsWith(PARALLEL_REPORT_PREFIX)) {
@@ -1396,7 +1535,10 @@ session = await joinSession({
                 const reminder = await trackPrompt(input.prompt);
                 return reminder ? { additionalContext: reminder } : undefined;
             },
-            onAgentStop: async (input) => nudgeIfNoPlan(input),
+            onAgentStop: async (input) => {
+                if (!input?.agentId && typeof input?.workingDirectory === "string") hookWorkingDirectory = input.workingDirectory;
+                return nudgeIfNoPlan(input);
+            },
         },
     },
     canvases: { definitions: [

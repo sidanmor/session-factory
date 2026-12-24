@@ -79,7 +79,8 @@ function runPanel(run) {
         '<li><div><strong>' + esc(stage.title) + '</strong><div class="detail">' + esc(stage.instructions) +
         '</div><div class="detail">Done when: ' + esc(stage.completionCriterion) + '</div>' +
         (stage.when !== undefined ? '<div class="detail">Run when: ' +
-          esc(stage.when ? conditionLabel(stage.when) : 'always') + '</div>' : '') + '</div></li>').join('') +
+          esc(stage.when ? conditionLabel(stage.when) : 'always') + '</div>' : '') +
+        (stage.verify ? '<div class="detail">Verify: <code>' + esc(stage.verify) + '</code></div>' : '') + '</div></li>').join('') +
       '</ol><button class="btn primary" data-run-action="accept-suggestion">Approve</button> ' +
       '<button class="btn" data-run-action="reject-suggestion">Reject</button></div>' : '';
   return '<section class="summary"><div class="run-head"><h2>' + esc(run.configurationName) +

@@ -15,6 +15,7 @@ default) it appears in every session and Copilot keeps it updated on each prompt
 | `.github/extensions/session-factory/schema.mjs` | `mission-flow.json` schema version, migration chain and structural validation. |
 | `.github/extensions/session-factory/settings.mjs` | Global user settings, including notification preferences. |
 | `.github/extensions/session-factory/notifications.mjs` | Detects new alert conditions and delivers desktop or webhook notifications. |
+| `.github/extensions/session-factory/verify.mjs` | Extension-side verify commands: shell runner (working directory, timeout, output tail) and one-time approvals for repository-sourced commands. |
 | `.github/extensions/session-factory/decisions.mjs` | Validates and submits explicit default choices for eligible agent-initiated forms. |
 | `.github/extensions/session-factory/activity.mjs` | Extracts files, commands, commits and GitHub links from tool events, and detects completion signals (tests passed, push, PR opened/merged). |
 | `.github/extensions/session-factory/github-status.mjs` | Reads and caches live PR and issue status through `gh`. |
@@ -72,6 +73,40 @@ default) it appears in every session and Copilot keeps it updated on each prompt
   or overall step totals. Revisions match titles case-insensitively within the same parent;
   omit `subSteps` to keep the existing checklist or pass `[]` to clear it. Existing saved
   missions and flat plans still work.
+- **Verify checks.** A step can carry an optional `verify` shell command: pass steps to
+  `mission_flow_set_plan` as `{ "title": "Tests pass", "verify": "npm test", "verifyTimeoutSeconds": 300 }`
+  (a plain title keeps the existing settings), or set them with `mission_flow_update_step`'s
+  `verify` (empty string clears it) and `verifyTimeoutSeconds` arguments. When such a step is
+  marked `done`, the extension itself runs the command through the platform shell in the session's
+  working directory with a timeout of `verifyTimeoutSeconds` (1–900, default 120). Exit code 0
+  records the exit code, duration and the last 20 lines (≤2,000 characters) of combined output as
+  verified evidence; `evidence` then defaults to the verify result. A non-zero exit, timeout or
+  launch failure rejects `done`, keeps the step's status, and stores the failed result. Changing
+  the command discards the previous result. The step details drawer shows the command, timeout,
+  pass/fail, exit code, duration and output tail.
+  - **Working directory.** The extension asks the runtime for the session's current directory
+    (`session.rpc.metadata.snapshot()`: `executionWorkingDirectory`, then `workingDirectory`),
+    then uses the `workingDirectory` reported with the latest prompt or agent-stop hook, then the
+    one the canvas host reported. It never falls back to the extension process's directory. If none
+    is an existing directory, the command is recorded as *not run — no working directory*, and
+    `done` proceeds with the agent's own `evidence`.
+  - **Agent-supplied commands** (from `mission_flow_set_plan`, `mission_flow_update_step`, live run
+    edits, or approved edit suggestions) run in the agent's own session context without extra
+    approval.
+  - **Sub-steps and estimates.** `verify` belongs to the parent step and combines with `subSteps`
+    and `estimateMinutes` in the same step object. Marking a sub-step `done` never runs it; passing
+    `verify` or `verifyTimeoutSeconds` together with `subStep` is rejected.
+  - **Conditional and parallel stages.** A stage skipped by its `when` condition never runs its
+    verify command and keeps no result. Each parallel branch runs its own pinned command when it
+    reports `completed`, in that branch session's working directory (the `cwd` recorded in its
+    session `workspace.yaml`, never the parent's). The repository-approval rule still applies. A
+    branch cannot be told that its report was rejected, so a failing verify fails that branch,
+    with the verify result as evidence, and follows the usual branch-failure route.
+  - **Saved state.** Schema validation checks `verify`, `verifyTimeoutSeconds`, `verifySource`
+    and recorded results on steps, stages, dispatch snapshots, pinned stages and attempt history,
+    and drops malformed values. A malformed repository source drops the command itself, so it can
+    never skip approval. `verify-approvals.json` entries count only if their hash matches their
+    exact command and source file.
 - **Per-turn guidance.** The `onUserPromptSubmitted` hook records a ≤120-character prompt excerpt
   in the activity trail and, while a mission exists, injects a short `additionalContext` reminder
   (mission, progress, active step, blocker, previous-turn outcome) that points to the skill.
@@ -319,6 +354,21 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
   Factory view starts whichever is the default. *Custom stages* adds stages with the same options
   as the built-in ones, such as an extra dev or test environment or a sign-off gate:
   - **Title**, optional **summary**, **instructions**, and **Done when** criterion.
+  - **Verify command** (optional) and **Verify timeout** (1–900 seconds, default 120): a shell
+    command that Session Factory runs, as for manual steps, when the agent calls
+    `mission_flow_complete_configured_stage`. A non-zero exit rejects completion, and the stage
+    stays active with the failed result shown on its node. The agent can fix the cause and report
+    again, or call `mission_flow_fail_configured_stage`. The command, timeout and source file are
+    pinned with the stage attempt and named in the stage prompt.
+  - **Repository commands need your approval.** A verify command defined in
+    `.github/session-factory.json` or `.github/session-factory/<username>/stages.json` runs only
+    after you click **Approve verify command** on its stage in the Session Factory view. Approval
+    is one-time, keyed by a SHA-256 hash of the exact command and the absolute path of the file it
+    came from, and stored in
+    `$COPILOT_HOME/extensions/session-factory/artifacts/verify-approvals.json`. If the command
+    changes, it needs approval again. Until you approve it, completion is not blocked, and the
+    result is recorded as *not run — awaiting approval*. Editing a stage's command during a run
+    makes it user-supplied, so it then runs without approval.
   - **Place after**: the stage this one comes right after.
   - **Requires**: earlier stages that must also be selected.
   - **On failure, return to**: an optional retry route to an earlier stage.
@@ -372,7 +422,7 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
     "defaultConfigurationId": "config-…",
     "customStages": [
       { "id": "custom-dev-env-deployment", "title": "Dev env deployment", "after": "automated-checks",
-        "instructions": "…", "completionCriterion": "…", "userInput": "Which dev environment?" },
+        "instructions": "…", "completionCriterion": "…", "verify": "npm run smoke:dev", "verifyTimeoutSeconds": 300, "userInput": "Which dev environment?" },
       { "id": "custom-lint", "title": "Lint", "after": "implementation", "parallelGroup": "checks",
         "instructions": "Run the repository linter.", "completionCriterion": "The linter passed.", "retryTargetId": "implementation" },
       { "id": "custom-tests", "title": "Tests", "after": "custom-lint", "parallelGroup": "checks",
@@ -544,8 +594,14 @@ After editing extension files, run `extensions_reload` in Copilot and check
 
 - **Manual flow completion.** A normal checklist still does not infer completion from a reply;
   the agent must update it with evidence. Configured runs use a separate completion tool and only
-  advance dispatched stages on a matching attempt ID plus non-empty evidence, but that evidence is agent-reported,
-  not independently verified by the extension.
+  advance dispatched stages on a matching attempt ID plus non-empty evidence. That evidence is
+  agent-reported unless the step or stage has a `verify` command, which the extension runs itself;
+  the command's exit code proves only what the command checks.
+- **Verify commands run with your permissions.** They run unsandboxed in the session's working
+  directory, like any shell command the agent runs. Commands from repository stage files run only
+  after your one-time approval; review them before approving. An unapproved or unrunnable command
+  does not block completion, so a *not run* result is not verification. Commands are single-line
+  and capped at 500 characters.
 - **No hidden planner.** Session Factory does not invent configured workflows: their stages come
   from the selected saved, repository or built-in configuration. Normal manual plan steps are written by the session's
   agent during a turn. Configured stages use ordinary prompts sent through the joined session,

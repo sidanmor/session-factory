@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SchemaError, isNewerFile, migrateState, readSchemaVersion, validateState } from "../schema.mjs";
+import { SchemaError, isNewerFile, migrateState, readSchemaVersion, validateState, validateVerifyApprovals, verifyApprovalKey } from "../schema.mjs";
+import { approveVerifyCommand, isVerifyApproved } from "../verify.mjs";
 import {
     ReadOnlyStateError,
     SCHEMA_VERSION,
@@ -162,6 +163,91 @@ test("conditional stages and skips survive disk validation, history summarizatio
         assert.equal(replay.run.stages[0].dispatchState, "ready");
         assert.deepEqual(replay.run.stages[0].attemptHistory, []);
         assert.equal(prepareConfiguredStage(replay, "two", NOW, null).run.stages[0].dispatchState, "sending");
+    });
+});
+
+test("verify commands, timeouts, sources and results round-trip through schema validation", async () => {
+    const passed = (command) => ({ command, exitCode: 0, ok: true, timedOut: false, durationMs: 5, output: "ok", at: NOW });
+    let state = setPlan(null, { mission: "Ship", steps: [
+        { title: "Test", verify: "npm test", verifyTimeoutSeconds: 30, estimateMinutes: 5, subSteps: ["Unit"] }, "Release",
+    ] }, NOW);
+    state = updateStep(state, { step: 1, status: "done", evidence: "green", verification: passed("npm test") }, NOW);
+    const source = join(tmpdir(), "repo", ".github", "session-factory.json");
+    const stage = { id: "lint", title: "Lint", instructions: "Lint", completionCriterion: "Clean",
+        verify: "npm run lint", verifyTimeoutSeconds: 60, verifySource: source };
+    state = startConfiguredRun(state, { id: "config", name: "Feature", stages: [stage] }, { runId: "run", attemptId: "one" }, NOW);
+    state = completeConfiguredStage(state, { stageId: "lint", attemptId: "one", evidence: "Lint clean",
+        verification: { ...passed("npm run lint"), source } }, NOW);
+
+    await withDir(async (_dir, file) => {
+        await saveState(file, state);
+        const loaded = await loadStateDetailed(file);
+        assert.equal(loaded.status, "ok");
+        assert.deepEqual(validateState(loaded.state, NOW).repairs, []);
+        const [step] = loaded.state.steps;
+        assert.equal(step.verify, "npm test");
+        assert.equal(step.verifyTimeoutSeconds, 30);
+        assert.equal(step.verification.ok, true);
+        assert.equal(step.estimateMinutes, 5);
+        const [run] = loaded.state.runHistory;
+        assert.deepEqual(run.pinnedStages[0].verifySource, source);
+        assert.equal(run.stages[0].attemptHistory[0].verification.source, source);
+        const replay = replayConfiguredRun(loaded.state, "run", { runId: "again", attemptId: "two" }, NOW);
+        assert.equal(replay.run.stages[0].dispatchSnapshot.verifySource, source, "a replayed repository command still needs approval");
+    });
+});
+
+test("schema validation repairs malformed verify fields without letting a command skip approval", () => {
+    let state = setPlan(null, { mission: "Ship", steps: [{ title: "Build", subSteps: ["Compile"] }, "Test", "Lint"] }, NOW);
+    const stage = { id: "lint", title: "Lint", instructions: "Lint", completionCriterion: "Clean", verify: "npm run lint", verifySource: "/repo/stages.json" };
+    state = startConfiguredRun(state, { id: "config", name: "Feature", stages: [stage, { ...stage, id: "test", title: "Test" }] },
+        { runId: "run", attemptId: "one" }, NOW);
+    Object.assign(state.steps[0], { verify: "npm\ntest", verifyTimeoutSeconds: 30 });
+    Object.assign(state.steps[0].subSteps[0], { verify: "npm test" });
+    Object.assign(state.steps[1], { verify: "npm test", verifyTimeoutSeconds: 0, verifySource: "/x",
+        verification: { command: "npm test", ok: true, exitCode: 1 } });
+    Object.assign(state.steps[2], { verify: "npm run lint", verification: { command: "npm run lint", ok: false, exitCode: null, skipped: "no-working-directory", at: NOW } });
+    state.run.stages[0].dispatchSnapshot.verifySource = 42;
+    state.run.stages[0].attemptHistory.push({ outcome: "interrupted", evidence: "x", verification: { command: "" } });
+    state.run.stages[1].verifyTimeoutSeconds = 9000;
+
+    const { state: fixed, repairs } = validateState(state, NOW);
+    const text = repairs.join(" ");
+    assert.equal(fixed.steps[0].verify, undefined);
+    assert.equal(fixed.steps[0].verifyTimeoutSeconds, undefined);
+    assert.equal(fixed.steps[0].subSteps[0].verify, undefined);
+    assert.match(text, /subSteps\[0\] verify fields dropped/);
+    assert.equal(fixed.steps[1].verify, "npm test");
+    assert.equal(fixed.steps[1].verifyTimeoutSeconds, undefined);
+    assert.equal(fixed.steps[1].verifySource, undefined);
+    assert.equal(fixed.steps[1].verification, undefined, "ok with a non-zero exit is not a passing result");
+    assert.equal(fixed.steps[2].verification.skipped, "no-working-directory", "a not-run record is valid");
+    assert.equal(fixed.run.stages[0].dispatchSnapshot.verify, undefined, "a damaged source drops the command, never just the source");
+    assert.equal(fixed.run.stages[0].verifySource, "/repo/stages.json");
+    assert.equal(fixed.run.stages[0].attemptHistory.length, 1);
+    assert.equal(fixed.run.stages[0].attemptHistory[0].verification, undefined);
+    assert.equal(fixed.run.stages[1].verifyTimeoutSeconds, undefined);
+    assert.match(text, /verifySource was invalid; its verify command was dropped/);
+    assert.deepEqual(validateState(fixed, NOW).repairs, []);
+});
+
+test("verify approvals keep only entries whose key matches their exact command and source", async () => {
+    const entry = (command, source) => ({ key: verifyApprovalKey(command, source), command, source, approvedAt: NOW });
+    const good = entry("npm test", "/repo/a.json");
+    const tampered = { ...entry("npm test", "/repo/a.json"), command: "rm -rf /" };
+    const { approvals, repairs } = validateVerifyApprovals({ version: 1, approvals: [good, tampered, null, good] });
+    assert.deepEqual(approvals, [good]);
+    assert.equal(repairs.length, 2);
+    assert.deepEqual(validateVerifyApprovals([good]).approvals, []);
+
+    await withDir(async (dir) => {
+        const file = join(dir, "verify-approvals.json");
+        await writeFile(file, JSON.stringify({ version: 1, approvals: [tampered] }));
+        assert.equal(await isVerifyApproved("rm -rf /", "/repo/a.json", file), false, "an edited entry is not an approval");
+        await writeFile(file, "{ not json");
+        assert.equal(await isVerifyApproved("npm test", "/repo/a.json", file), false);
+        await approveVerifyCommand("npm test", "/repo/a.json", file, NOW);
+        assert.equal(await isVerifyApproved("npm test", "/repo/a.json", file), true);
     });
 });
 
