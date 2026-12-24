@@ -11,6 +11,7 @@
 //   Files without it are schema 0 (no `version` either) or schema 1.
 
 import { normalizeStageCondition } from "./stage-conditions.mjs";
+import { parallelGroupId, validateParallelGroups } from "./parallel-stages.mjs";
 
 export const STATE_VERSION = 1;
 export const SCHEMA_VERSION = 2;
@@ -238,7 +239,37 @@ function hasValidPinnedStages(stages) {
             || (stage.retryTargetId && !seen.has(stage.retryTargetId))) return false;
         seen.add(stage.id);
     }
-    return true;
+    return hasValidParallelGroups(stages);
+}
+
+function hasValidParallelGroups(stages) {
+    try {
+        for (const stage of stages) {
+            if (stage.parallelGroup !== undefined && !parallelGroupId(stage.parallelGroup)) return false;
+        }
+        validateParallelGroups(stages);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+const BRANCH_ATTEMPT_ID = /^[\w-]{1,80}(?::[1-9]\d?)?$/;
+const CHILD_SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function validBranchAttempt(attempt) {
+    if (attempt.parallelGroup === undefined && attempt.childSessionId === undefined) return true;
+    try {
+        if (!parallelGroupId(attempt.parallelGroup)) return false;
+    } catch {
+        return false;
+    }
+    if (attempt.outcome === "skipped") return attempt.attemptId == null && attempt.childSessionId == null;
+    return typeof attempt.attemptId === "string" && BRANCH_ATTEMPT_ID.test(attempt.attemptId)
+        && Number.isSafeInteger(attempt.attempt) && attempt.attempt > 0
+        && (attempt.childSessionId === undefined || (typeof attempt.childSessionId === "string" && CHILD_SESSION_ID.test(attempt.childSessionId)))
+        && (!["completed", "failed"].includes(attempt.outcome)
+            || (attempt.childSessionId !== undefined && typeof attempt.evidence === "string" && !!attempt.evidence.trim()));
 }
 
 function cleanRunStages(stages, repairs, label) {
@@ -247,6 +278,7 @@ function cleanRunStages(stages, repairs, label) {
     return kept.map((stage) => {
         const attempts = Array.isArray(stage.attemptHistory) ? stage.attemptHistory.filter((attempt) =>
             isObject(attempt) && typeof attempt.outcome === "string"
+            && validBranchAttempt(attempt)
             && (attempt.outcome !== "skipped" || (typeof attempt.reason === "string" && !!attempt.reason.trim()))
             && (attempt.startedAt === undefined || Number.isFinite(Date.parse(attempt.startedAt)))
             && (attempt.completedAt === undefined || Number.isFinite(Date.parse(attempt.completedAt)))
@@ -270,6 +302,31 @@ function cleanRun(run, repairs, label) {
         }
     }
     run.stages = cleanRunStages(run.stages, repairs, `${label}.stages`);
+    const attemptIds = new Set();
+    const childIds = new Set();
+    const malformedGroups = !hasValidParallelGroups(run.stages);
+    let malformedDispatch = false;
+    for (const stage of run.stages) {
+        if (!stage.parallelGroup && stage.childSessionId === undefined) continue;
+        const inFlight = ["sending", "sent"].includes(stage.dispatchState);
+        if ((inFlight && (typeof stage.attemptId !== "string" || !BRANCH_ATTEMPT_ID.test(stage.attemptId)
+            || attemptIds.has(stage.attemptId) || !Number.isSafeInteger(stage.attempt) || stage.attempt < 1))
+            || (stage.childSessionId !== undefined && (!stage.parallelGroup || typeof stage.childSessionId !== "string"
+                || !CHILD_SESSION_ID.test(stage.childSessionId) || childIds.has(stage.childSessionId)))
+            || (stage.dispatchState === "sent" && stage.childSessionId === undefined)) {
+            malformedDispatch = true;
+            delete stage.childSessionId;
+        }
+        if (inFlight) attemptIds.add(stage.attemptId);
+        if (stage.childSessionId !== undefined) childIds.add(stage.childSessionId);
+    }
+    if (malformedGroups || malformedDispatch) {
+        repairs.push(`${label} contained invalid parallel groups or branch bindings.`);
+        if (run.status === "running") {
+            run.status = "paused";
+            run.pauseReason = "Invalid parallel group or branch attempt data; inspect the flow before resuming.";
+        }
+    }
     if (run.removedStages !== undefined) {
         if (Array.isArray(run.removedStages)) {
             run.removedStages = cleanRunStages(run.removedStages, repairs, `${label}.removedStages`);
@@ -278,7 +335,8 @@ function cleanRun(run, repairs, label) {
             delete run.removedStages;
         }
     }
-    if (run.pinnedStages !== undefined && !hasValidPinnedStages(run.pinnedStages)) {
+    if ((run.pinnedStages !== undefined && !hasValidPinnedStages(run.pinnedStages))
+        || (run.pinnedStages === undefined && malformedGroups)) {
         // Never replay a partial snapshot or silently substitute another definition.
         repairs.push(`${label}.pinnedStages was malformed; replay disabled.`);
         run.pinnedStages = [];

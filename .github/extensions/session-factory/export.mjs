@@ -244,17 +244,20 @@ function toPostmortem(scope, summary) {
         event(run.createdAt, `${prefix}Configured run started`);
         for (const stage of run.stages) {
             for (const attempt of stage.attemptHistory ?? []) {
+                const group = attempt.parallelGroup;
+                const name = group ? `${stage.title} [parallel: ${group}]` : stage.title;
                 event(attempt.completedAt, attempt.outcome === "skipped"
-                    ? `${prefix}${stage.title}: skipped${attempt.reason ? ` — ${attempt.reason}` : ""}`
-                    : `${prefix}${stage.title} (attempt ${attempt.attempt}): ${attempt.outcome}`);
+                    ? `${prefix}${name}: skipped${attempt.reason ? ` — ${attempt.reason}` : ""}`
+                    : `${prefix}${name} (attempt ${attempt.attempt}): ${attempt.outcome}${group && attempt.evidence ? ` — ${attempt.evidence}` : ""}`);
             }
         }
         for (const retry of run.retryHistory ?? []) {
             const source = title(retry.fromStageId);
             if (retry.targetStageId) {
                 const route = `${source} → ${title(retry.targetStageId)}`;
-                retries.push(`${prefix}${retry.failedAt} — ${route} — ${retry.evidence}`);
-                event(retry.failedAt, `${prefix}Retry routed: ${route}`);
+                const routedAt = retry.routedAt ?? retry.failedAt;
+                retries.push(`${prefix}${routedAt} — ${route} — ${retry.evidence}`);
+                event(routedAt, `${prefix}Retry routed: ${route}`);
             } else {
                 blockers.push(`${prefix}${source} failed without a retry route — ${retry.evidence}`);
             }

@@ -7,7 +7,8 @@ export const DIALOGS_CONFIGURATIONS_SCRIPT = `function openConfigurationEditor(c
   const repository = sources?.repository || null;
   const knownIds = new Set(stageCatalog.map((stage) => stage.id));
   const catalogIds = configuration?.stageIds ??
-    (configuration?.stages?.every((stage) => knownIds.has(stage.id) && stage.when === undefined) ? configuration.stages.map((stage) => stage.id) : null);
+    (configuration?.stages?.every((stage) => knownIds.has(stage.id) && stage.when === undefined &&
+      stage.parallelGroup === stageCatalog.find((entry) => entry.id === stage.id)?.parallelGroup) ? configuration.stages.map((stage) => stage.id) : null);
   const editing = configuration?.id && !configuration.builtIn ? configuration : null;
   if (editing && !catalogIds) {
     openModal('Edit legacy configuration',
@@ -402,11 +403,14 @@ function historyStage(stage) {
   return '<strong>' + esc(stage.title) + '</strong><div class="detail">' + esc(outcome) +
     (lastAttempt && lastAttempt.outcome !== 'skipped' ? ' · last attempt: ' + esc(lastAttempt.outcome) : '') + ' · ' + esc(total) +
     ' · ' + stage.retries + ' ' + (stage.retries === 1 ? 'retry' : 'retries') + '</div>' +
+    (stage.parallelGroup ? '<div class="detail">Parallel group: ' + esc(stage.parallelGroup) + '</div>' : '') +
     (stage.when ? '<div class="detail">Run when: ' + esc(conditionLabel(stage.when)) + '</div>' : '') +
     (stage.skipReason ? '<div class="detail">Skipped: ' + esc(stage.skipReason) + '</div>' : '') +
     (stage.attempts.length ? '<details><summary>Attempts and evidence</summary><ol>' + stage.attempts.map((attempt) =>
       '<li><div>' + esc(attempt.outcome) + (attempt.revision ? ' · flow revision ' + esc(attempt.revision) : '') +
+      (attempt.parallelGroup && attempt.attemptId ? ' · branch attempt ' + esc(attempt.attemptId) : '') +
       (attempt.startedAt ? ' · ' + esc(historyDuration(Math.max(0, Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)))) : '') +
+      (attempt.childSessionId ? ' <button type="button" class="btn open-btn" data-open-session="' + esc(attempt.childSessionId) + '">Open branch ↗</button>' : '') +
       (attempt.outcome === 'skipped' && attempt.reason ? '<div class="detail">' + esc(attempt.reason) + '</div>' :
         attempt.evidence ? '<div class="detail">' + esc(attempt.evidence) + '</div>' : '') + '</div></li>').join('') +
     '</ol></details>' : stage.evidence ? '<div class="detail">' + esc(stage.evidence) + '</div>' : '');
@@ -438,7 +442,7 @@ async function openRunHistory() {
     modalBody.innerHTML =
       '<div class="controls"><label class="setting">Run<select id="history-first">' + options + '</select></label>' +
       '<label class="setting">Compare with<select id="history-second"><option value="">No comparison</option>' + options + '</select></label></div>' +
-      '<p class="muted">Durations add up recorded attempts, including time waiting for approval. Start again uses the original pinned configuration, not live flow edits or prior results.' +
+      '<p class="muted">Durations are per stage and add up recorded attempts, including time waiting for approval. Parallel branches can overlap. Start again uses the original pinned configuration, not live flow edits or prior results.' +
       (readOnly ? ' Update Session Factory to replay runs from this read-only session.' :
         active ? ' Finish or stop the active run before starting again.' : '') + '</p>' +
       '<div id="history-results"></div><p id="history-error" class="msg err" aria-live="polite"></p>';
@@ -465,6 +469,8 @@ async function openRunHistory() {
     first.addEventListener('change', render);
     second.addEventListener('change', render);
     result.addEventListener('click', async (event) => {
+      const branch = event.target.closest('button[data-open-session]');
+      if (branch) return openSession(branch);
       const button = event.target.closest('[data-replay-run]');
       if (!button || button.disabled) return;
       button.disabled = true;

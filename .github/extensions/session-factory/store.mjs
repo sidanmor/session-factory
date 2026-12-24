@@ -790,6 +790,7 @@ export function summarizeConfiguredRunHistory(state) {
                 status: stage.status,
                 evidence: stage.evidence,
                 when: stage.when,
+                ...(stage.parallelGroup ? { parallelGroup: stage.parallelGroup } : {}),
                 skipReason: stage.skipReason,
                 attempts,
                 retries: configuredStageRetries(stage),
@@ -896,7 +897,10 @@ export function prepareConfiguredStage(prev, attemptId, now = new Date().toISOSt
         stage.attemptId = null;
         delete stage.childSessionId;
         stage.attemptHistory ??= [];
-        stage.attemptHistory.push({ outcome: "skipped", reason, revision: state.run.revision, completedAt: now });
+        stage.attemptHistory.push({
+            outcome: "skipped", reason, revision: state.run.revision, completedAt: now,
+            ...(stage.parallelGroup ? { parallelGroup: stage.parallelGroup } : {}),
+        });
         const step = stepForRunStage(state, stage);
         if (step) {
             step.status = "skipped";
@@ -927,7 +931,7 @@ export function stageUserInput(stage) {
 export function configuredStagePrompt(run, stage, { prefix = "[Session Factory run]", mission = "", parentSessionId } = {}) {
     const snapshot = stage.dispatchSnapshot ?? stage;
     const retryTarget = run.stages.find((item) => item.id === stage.retryTargetId);
-    const retry = run.parallelRetry ?? run.retryHistory?.at(-1);
+    const retry = run.retryHistory?.at(-1);
     const question = stageUserInput(stage);
     const lines = [
         `${prefix} ${run.configurationName}, flow revision ${run.revision}.`,
@@ -1225,17 +1229,13 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
     stage.lastFailure = { evidence: proof, attemptId, failedAt: now };
     stage.dispatchState = "failed";
     stage.evidence = null;
-    const retryTarget = state.run.stages.find((item) => item.id === stage.retryTargetId);
-    state.run.retryHistory ??= [];
-    state.run.retryHistory.push({
-        fromStageId: stage.id,
-        targetStageId: retryTarget?.id ?? null,
-        attemptId,
-        evidence: proof,
-        failedAt: now,
-    });
     if (stage.parallelGroup) {
         stage.status = "blocked";
+        const flowStep = stepForRunStage(state, stage);
+        if (flowStep) {
+            flowStep.status = "blocked";
+            flowStep.updatedAt = now;
+        }
         state.run.updatedAt = now;
         touchRun(state, `Parallel branch failed: ${stage.title}`, now);
         advanceConfiguredRun(state, stage, now);
@@ -1246,11 +1246,15 @@ export function failConfiguredStage(prev, { stageId, attemptId, evidence }, now 
 
 function routeStageFailure(state, stage, proof, now) {
     const retryTarget = state.run.stages.find((item) => item.id === stage.retryTargetId);
-    if (stage.parallelGroup) {
-        state.run.parallelRetry = { fromStageId: stage.id, targetStageId: retryTarget?.id ?? null, evidence: proof };
-    } else {
-        delete state.run.parallelRetry;
-    }
+    state.run.retryHistory ??= [];
+    state.run.retryHistory.push({
+        fromStageId: stage.id,
+        targetStageId: retryTarget?.id ?? null,
+        attemptId: stage.attemptId,
+        evidence: proof,
+        failedAt: stage.lastFailure.failedAt,
+        ...(stage.parallelGroup ? { routedAt: now } : {}),
+    });
     if (!retryTarget) {
         stage.status = "blocked";
         const flowStep = stepForRunStage(state, stage);
@@ -1489,6 +1493,7 @@ export function resolveConfiguredRunSuggestion(prev, accept, now = new Date().to
 
 export function resumeConfiguredRun(prev, attemptId, now = new Date().toISOString()) {
     if (!prev?.run || prev.run.status !== "paused") throw new MissionFlowError("There is no paused configured flow.");
+    if (prev.run.stages.some((stage) => stage.parallelGroup !== undefined)) normalizeRunStages(prev.run.stages);
     const state = clone(prev);
     const stage = state.run.stages.find((item) => item.id === state.run.currentStageId);
     if (!stage) throw new MissionFlowError("The paused run has no active stage.");
@@ -1697,7 +1702,9 @@ export function childIds(state) {
     const ids = [
         ...(state?.steps ?? []).flatMap((s) => (s.children ?? []).map((c) => c.id)),
         ...(state?.children ?? []).map((c) => c.id),
-        ...(state?.run?.stages ?? []).map((stage) => stage.childSessionId).filter(Boolean),
+            ...[state?.run, ...(state?.runHistory ?? [])].flatMap((run) =>
+                [...(run?.stages ?? []), ...(run?.removedStages ?? [])].flatMap((stage) =>
+                    [stage.childSessionId, ...(stage.attemptHistory ?? []).map((attempt) => attempt.childSessionId)]).filter(Boolean)),
     ];
     return [...new Set(ids)];
 }
@@ -1982,12 +1989,13 @@ function exportableMissionSnapshot(state) {
     return snapshot;
 }
 
-function exportableRun({ mission, configurationName, createdAt, updatedAt, completedAt, status, stages, history, retryHistory, resolution }) {
+function exportableRun({ mission, configurationName, createdAt, updatedAt, completedAt, status, stages, removedStages, history, retryHistory, resolution }) {
+    const allStages = [...stages, ...(removedStages ?? [])];
     return {
         mission, configurationName, createdAt, updatedAt, completedAt, status, retryHistory, resolution,
-        stageTitles: Object.fromEntries([...(history ?? []).flatMap((revision) => revision.stages ?? []), ...stages]
+        stageTitles: Object.fromEntries([...(history ?? []).flatMap((revision) => revision.stages ?? []), ...allStages]
             .map(({ id, title }) => [id, title])),
-        stages: stages.map(({ id, title, attemptHistory }) => ({ id, title, attemptHistory })),
+        stages: allStages.map(({ id, title, attemptHistory }) => ({ id, title, attemptHistory })),
     };
 }
 

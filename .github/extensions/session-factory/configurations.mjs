@@ -61,6 +61,7 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
             throw userError(`A configuration must have between 1 and ${MAX_STAGES} stages.`);
         }
         const ids = new Set();
+        const hasParallelGroups = inputStages.some((stage) => stage?.parallelGroup);
         stages = inputStages.map((stage) => {
             const id = String(stage?.id ?? randomUUID());
             if (!/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw userError("Stage IDs must be unique and contain only letters, numbers, _ or -.");
@@ -79,8 +80,8 @@ export function normalizeConfiguration(input, existing = null, catalog = STAGE_C
                 instructions: cleanInstructions(stage?.instructions, "Stage instructions", 4000),
                 completionCriterion: cleanInstructions(stage?.completionCriterion, "Completion criterion", 1000),
                 ...(when ? { when } : {}),
-                ...(parallelGroup ? {
-                    parallelGroup,
+                ...(parallelGroup ? { parallelGroup } : {}),
+                ...(hasParallelGroups ? {
                     ...(stage.retryTargetId ? { retryTargetId: String(stage.retryTargetId) } : {}),
                     ...(Array.isArray(stage.requires) ? { requires: stage.requires.map(String) } : {}),
                     ...(stage.manualApproval ? { manualApproval: true } : {}),

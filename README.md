@@ -410,6 +410,8 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
   the latest 50 completed or stopped runs in this session, including rollbacks, flow revisions,
   and stage attempts with their evidence. Use **Compare with** to line up two runs by stable
   stage ID and compare outcomes, retries, and summed attempt durations (including approval waits).
+  Parallel branches are compared separately by stage ID, with their group, attempt IDs,
+  and child worktree links. Branch durations can overlap; they are not run wall-clock time.
   Where older records lack timestamps, durations are marked partial or unavailable.
   **Start again** starts a fresh run from the original pinned configuration revision, even if
   the saved configuration has since changed or been deleted. It does not reuse live flow edits,
@@ -424,7 +426,7 @@ Off by default and **opt-in per mission**: ask Copilot to link the current missi
     includes overall progress and focuses the digest on the latest mission, with a sub-step
     progress line when available.
   - **Postmortem** (`.md`): a chronological timeline of recorded events, blockers, configured
-    retry routes and rollback evidence (including retained runs in Full Session), plus plan
+    retry routes, parallel branch attempts and rollback evidence (including retained runs in Full Session), plus plan
     revisions and estimated vs. actual time for completed steps when available.
 
   Reports use recorded session evidence, not a live Git diff or CI query. Review the preview
